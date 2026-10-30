@@ -11,11 +11,19 @@ et serve --root tracker/jsonl
 et serve --root runs/llm/sft-1 --port 9111
 ```
 
-`--root` is required and may point to one run or a root containing multiple runs.
-It sets the initial directory, not an access sandbox: **Choose directory** in the
-UI can browse and select other server-readable directories. Each page keeps its
-own selected root.
-The default listener is `127.0.0.1:9110`; only loopback IPs are accepted.
+`--root` is required and sets the directory picker's starting location, not an
+access sandbox. The browser restores previously added runs on reload, but no
+recursive experiment discovery occurs. Use **Add run** to select a directory containing one run's
+logs, and add further directories individually for comparison. The picker can
+access any server-readable directory; each page keeps its own added runs.
+The default listener is `0.0.0.0:9110`. Each start prints the saved access
+key, generated randomly on first use. Enter it once in the viewer's login form;
+login persists for 30 days across reloads and server restarts. `--auth-file`
+overrides the private per-port state file in the user state directory.
+Experiment APIs require a session
+cookie, or HTTP Basic (`et` plus the key) for scripted clients. The login shell
+is public. HTTP is unencrypted;
+use a trusted network, HTTPS reverse proxy, or `--host 127.0.0.1` with SSH.
 See the [viewer guide](web-viewer.md) for run comparison, live refresh, rotation,
 data representation, and remote access through SSH.
 

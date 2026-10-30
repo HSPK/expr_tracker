@@ -18,7 +18,7 @@ the public SDK and integration boundaries. JSONL remains the source of truth.
 | Trace export | segmented span reads, lane assignment and trace construction | CLI/public entry points |
 | Local viewer | HTTP server, discovery, query indexing and chart sampling | Click command that starts the server |
 
-The frontend in `web/` is TypeScript/Vite/uPlot. Its built assets are included in
+The frontend in `web/` is React/TypeScript with shadcn/ui, Tailwind, Vite, and uPlot. Its built assets are included in
 the Python wheel; Node.js is only needed when developing or building those assets.
 
 Artifact copies restore permissions and nanosecond modification/access times;
@@ -381,12 +381,54 @@ acquiring their locks, and inherited exit hooks do not flush parent data.
 
 ## Local viewer
 
-`et serve` scans the selected root and serves only discovered metric/span sources.
-The CLI root is the initial location. The directory picker can browse any
-server-readable directory; canonical selected roots travel with each request,
-so one page never changes another page's root. Run IDs identify absolute
-directories. The discovery cache retains only the most recent scan; requests
-that miss it use their own discovery result, not a concurrently replaced cache.
+The browser workspace uses React, Tailwind CSS, and checked-in shadcn/ui
+components. uPlot instances are owned by chart components and updated in place;
+run selection, per-run sources, metric selection, and filters live in the
+workspace. Details use an independent side panel so polling does not reset
+record pagination. All metrics are grouped by namespace, with immediate
+client-side search. A shared viewport observer limits active canvases. A Web
+Worker owns two concurrent NDJSON streams, parsing, finite-point preparation, and a bounded
+source cache keyed by source metadata, axis, range, metrics, and manual refresh.
+Uncached streams have a short search-settling delay. Read-only transport retries
+are bounded, intentional cancellation stays silent, and completion is based on
+the protocol end frame rather than socket EOF. Failed sources can be retried
+explicitly and are not retained as permanently failed cache entries.
+Each section paginates six charts, queries only that page, and retains up to
+10,000 points per series; the native endpoint
+emits chunks of at most 256 points over a two-slot channel with disconnect
+cancellation. Transferable typed arrays feed uPlot's per-series x/y mode without
+main-thread array cloning. Worker publications are throttled and the UI coalesces plot updates
+to one chart per animation frame. Metadata-only polling skips full config/summary payloads,
+is independent of filtering, and unchanged sources reuse cached curves.
+Offscreen sections pause subscriptions and drawing but retain initialized
+canvases. Chart-local hover tooltips update DOM refs without React renders or
+cross-chart cursor synchronization. Legends sit above plots without persistent
+value/step readouts. Theme changes
+redraw existing charts rather than rebuilding the workspace.
+Per-metric settings are stored locally. Worker subscription configuration
+applies EMA/log filtering to cached raw samples without reopening streams;
+Y bounds, markers, and height update the plot locally. PNG export composites
+the current canvas with its title and run legend.
+Numeric tick generation is capped at 16 iterations so pathological tiny
+increments on sparse or almost-constant series cannot lock up the main thread.
+Explicit nonzero Y ranges also prevent uPlot's automatic rounding from
+collapsing near-constant data to identical bounds.
+Charts connect finite observations while skipping null and non-finite points;
+exact record inspection remains unchanged.
+
+On a first visit the workspace has an empty experiment list. Users explicitly add each run
+directory; browser local storage retains run descriptors, source choices, colors,
+and selection for subsequent visits, not metric data or credentials. The server
+inspects only each selected directory's immediate metric/span files and never
+recursively discovers runs. The CLI root is only the picker's initial location.
+The picker can browse any server-readable directory; each added run's canonical
+directory travels with its requests, so comparisons can span unrelated paths
+and pages remain independent. Run IDs identify absolute directories.
+Each request inspects its explicit run directory; no shared run-list cache or
+cross-page selection state is needed.
+Display identities come from the selected config's `tracker.name/project` when
+available, with a bounded metadata-sensitive cache; directory-derived run IDs
+remain stable when the display name changes.
 Log sources and rotation segments remain contained within the request's root.
 It reads the same retained JSONL segments as the SDK. A bounded cache of temporary
 SQLite indexes merges metric patches and supports pagination/downsampling;
@@ -409,8 +451,15 @@ constant-time or parallelize cold index creation.
 Only complete records are visible, so buffered/open training rows appear after
 they are flushed. Large integers and Python's legacy nonfinite values are encoded
 explicitly at the browser boundary instead of silently losing precision. The
-server binds only to loopback and checks Host/Origin; remote access uses SSH
-forwarding. See [Web viewer](guide/web-viewer.md) and
+server defaults to `0.0.0.0` and exposes a public login shell. A persistent random
+key grants revocable 30-day sessions via HttpOnly/SameSite cookies.
+CLI authentication state is stored atomically in a private, exclusively locked,
+per-port user-state file; session creation and revocation are persisted before
+acknowledgment, and corrupt state is never silently replaced. At most 128 active
+sessions are retained;
+Basic auth remains available to scripted clients. Data APIs require authentication
+and cross-origin requests are rejected. Use HTTPS or SSH for encryption.
+See [Web viewer](guide/web-viewer.md) and
 [native development](native-development.md).
 
 ## Configuration

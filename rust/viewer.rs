@@ -11,6 +11,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use base64::Engine;
 use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -18,6 +19,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tower_http::services::ServeDir;
 
 use crate::history::{segment_paths, visit_rows_from};
@@ -81,14 +83,15 @@ struct Run {
     files: Vec<LogFile>,
     #[serde(skip)]
     directory: PathBuf,
-    #[serde(skip)]
     root: PathBuf,
 }
 
 struct Viewer {
     root: PathBuf,
-    hosts: Vec<String>,
-    runs: Mutex<HashMap<String, Run>>,
+    authorization: String,
+    cookie_name: String,
+    auth: auth_store::AuthStore,
+    identities: Mutex<HashMap<PathBuf, identity::CachedIdentity>>,
     logs: RwLock<HashMap<PathBuf, Mutex<Option<CachedLog>>>>,
     stopping: Arc<AtomicBool>,
 }
@@ -97,6 +100,10 @@ mod index;
 use index::*;
 mod directories;
 use directories::RootQuery;
+mod stream;
+mod auth;
+mod auth_store;
+mod identity;
 
 fn log_file(name: &str) -> Option<LogFile> {
     let stem = name.strip_suffix(".jsonl")?;
@@ -128,31 +135,10 @@ fn log_file(name: &str) -> Option<LogFile> {
 }
 
 impl Viewer {
-    fn discover(&self, root: &Path) -> Result<Vec<Run>> {
-        let mut found = Vec::new();
-        self.walk(root, root, 0, &mut found)?;
-        found.sort_by(|left, right| {
-            right
-                .modified
-                .total_cmp(&left.modified)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        *self.runs.lock() = found
-            .iter()
-            .map(|run| (run.id.clone(), run.clone()))
-            .collect();
-        Ok(found)
-    }
-
-    fn walk(
-        &self,
-        root: &Path,
-        directory: &Path,
-        depth: usize,
-        output: &mut Vec<Run>,
-    ) -> Result<()> {
+    fn discover(&self, directory: &Path) -> Result<Vec<Run>> {
+        let mut output = Vec::new();
         let mut files = Vec::new();
-        let mut directories = Vec::new();
+        let mut configs = Vec::new();
         let mut bytes = 0;
         let mut modified: f64 = 0.0;
         for entry in directory.read_dir()? {
@@ -166,6 +152,9 @@ impl Viewer {
             let name = entry.file_name();
             let text = name.to_string_lossy();
             if kind.is_file() {
+                if text == "config.json" || (text.starts_with("config.") && text.ends_with(".json")) {
+                    configs.push(entry.path());
+                }
                 if let Some(file) = log_file(&text) {
                     for segment in segment_paths(&entry.path())? {
                         let metadata = segment.metadata()?;
@@ -180,28 +169,25 @@ impl Viewer {
                     }
                     files.push(file);
                 }
-            } else if kind.is_dir()
-                && !text.starts_with('.')
-                && !text.ends_with(".parts")
-                && text != "artifacts"
-            {
-                directories.push(entry.path());
             }
         }
         if !files.is_empty() {
             files.sort_by(|left, right| left.name.cmp(&right.name));
-            let relative = directory
-                .strip_prefix(root)
-                .map_err(|error| invalid(error.to_string()))?;
-            let project = relative.components().next().map_or_else(
+            let mut project = directory.parent().and_then(Path::file_name).map_or_else(
                 || "local".into(),
-                |part| part.as_os_str().to_string_lossy().into_owned(),
+                |part| part.to_string_lossy().into_owned(),
             );
-            let name = directory
+            let mut name = directory
                 .file_name()
                 .unwrap_or(directory.as_os_str())
                 .to_string_lossy()
                 .into_owned();
+            if let Some((configured_name, configured_project)) = identity::read(self, &mut configs) {
+                name = configured_name;
+                if let Some(configured_project) = configured_project {
+                    project = configured_project;
+                }
+            }
             let id = format!(
                 "{:x}",
                 Sha256::digest(directory.as_os_str().as_encoded_bytes())
@@ -214,27 +200,13 @@ impl Viewer {
                 modified,
                 files,
                 directory: directory.to_path_buf(),
-                root: root.to_path_buf(),
+                root: directory.to_path_buf(),
             });
-        } else if depth < 8 {
-            for child in directories {
-                self.walk(root, &child, depth + 1, output)?;
-            }
         }
-        Ok(())
+        Ok(output)
     }
 
     fn run(&self, root: &Path, id: &str) -> Result<Run> {
-        if let Some(run) = self
-            .runs
-            .lock()
-            .get(id)
-            .filter(|run| run.root == root)
-            .cloned()
-        {
-            return Ok(run);
-        }
-        // Use this discovery's result: another page may replace the shared cache.
         self.discover(root)?
             .into_iter()
             .find(|run| run.id == id)
@@ -317,6 +289,8 @@ struct Selection {
     run: String,
     file: Option<String>,
     root: Option<String>,
+    #[serde(default)]
+    metadata_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -390,8 +364,8 @@ async fn details(
     blocking(move || {
         let root = viewer.resolve_root(selection.root.as_deref())?;
         let run = viewer.run(&root, &selection.run)?;
-        let config = sidecars(&run, "config")?;
-        let summary = sidecars(&run, "summary")?;
+        let config = if selection.metadata_only { json!({}) } else { sidecars(&run, "config")? };
+        let summary = if selection.metadata_only { json!({}) } else { sidecars(&run, "summary")? };
         if !run.files.iter().any(|file| file.kind == "metrics") && selection.file.is_none() {
             return Ok(json!({"run": run, "config": config, "summary": summary, "metrics": [], "rows": 0, "warnings": []}));
         }
@@ -657,15 +631,12 @@ async fn boundary(
         .headers()
         .get(header::HOST)
         .and_then(|host| host.to_str().ok());
-    if !host.is_some_and(|host| viewer.hosts.iter().any(|allowed| allowed == host)) {
+    if !host.is_some_and(|host| host.parse::<axum::http::uri::Authority>().is_ok()) {
         return Error(StatusCode::FORBIDDEN, "Unexpected request host".into()).into_response();
     }
     if let Some(origin) = request.headers().get(header::ORIGIN) {
         if !origin.to_str().ok().is_some_and(|origin| {
-            viewer
-                .hosts
-                .iter()
-                .any(|host| origin == format!("http://{host}"))
+            host.is_some_and(|host| origin == format!("http://{host}") || origin == format!("https://{host}"))
         }) {
             return Error(
                 StatusCode::FORBIDDEN,
@@ -674,9 +645,20 @@ async fn boundary(
             .into_response();
         }
     }
-    let mut response = next.run(request).await;
+    let public = !request.uri().path().starts_with("/api/") || request.uri().path() == "/api/login";
+    let supplied = request.headers().get(header::AUTHORIZATION).map_or(&b""[..], |value| value.as_bytes());
+    let authenticated = auth::matches(supplied, viewer.authorization.as_bytes()) || auth::has_session(&viewer, request.headers());
+    let mut response = if public || authenticated {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Sign in with your access key"})),
+        ).into_response()
+    };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -687,11 +669,15 @@ async fn boundary(
 
 fn router(viewer: Arc<Viewer>, ui: PathBuf) -> Router {
     Router::new()
+        .route("/api/login", axum::routing::post(auth::login).layer(axum::extract::DefaultBodyLimit::max(1024)))
+        .route("/api/session", axum::routing::get(auth::session))
+        .route("/api/logout", axum::routing::post(auth::logout))
         .route("/api/root", axum::routing::get(directories::location))
         .route("/api/directories", axum::routing::get(directories::browse))
         .route("/api/runs", axum::routing::get(runs))
         .route("/api/run", axum::routing::get(details))
         .route("/api/history", axum::routing::get(history))
+        .route("/api/history/stream", axum::routing::get(stream::history))
         .route("/api/records", axum::routing::get(records))
         .fallback_service(ServeDir::new(ui))
         .layer(middleware::from_fn_with_state(viewer.clone(), boundary))
@@ -699,14 +685,11 @@ fn router(viewer: Arc<Viewer>, ui: PathBuf) -> Router {
 }
 
 #[pyfunction]
-#[pyo3(signature = (root, ui, host="127.0.0.1", port=9110))]
-fn serve(py: Python<'_>, root: PathBuf, ui: PathBuf, host: &str, port: u16) -> PyResult<()> {
+#[pyo3(signature = (root, ui, host="0.0.0.0", port=9110, auth_file=None, initial_key=None))]
+fn serve(py: Python<'_>, root: PathBuf, ui: PathBuf, host: &str, port: u16, auth_file: Option<PathBuf>, initial_key: Option<String>) -> PyResult<()> {
     let ip: IpAddr = host
         .parse()
-        .map_err(|_| PyValueError::new_err("host must be a loopback IP address"))?;
-    if !ip.is_loopback() {
-        return Err(PyValueError::new_err("The read-only local viewer must bind to a loopback address. Use an SSH tunnel for remote access."));
-    }
+        .map_err(|_| PyValueError::new_err("host must be an IP address"))?;
     let root = root
         .canonicalize()
         .map_err(|error| PyOSError::new_err(error.to_string()))?;
@@ -717,10 +700,19 @@ fn serve(py: Python<'_>, root: PathBuf, ui: PathBuf, host: &str, port: u16) -> P
         return Err(PyOSError::new_err("Web assets are missing. Build them with npm --prefix web ci && npm --prefix web run build."));
     }
     let address = SocketAddr::new(ip, port);
+    let candidate = match initial_key {
+        Some(key) => key,
+        None => py.import("secrets")?.call_method1("token_urlsafe", (32,))?.extract()?,
+    };
+    let auth = auth_store::AuthStore::open(auth_file, candidate)
+        .map_err(|error| PyOSError::new_err(error.to_string()))?;
+    let key = auth.key();
     let viewer = Arc::new(Viewer {
         root,
-        hosts: vec![address.to_string(), format!("localhost:{port}")],
-        runs: Mutex::new(HashMap::new()),
+        authorization: format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("et:{key}"))),
+        cookie_name: format!("et_session_{port}"),
+        auth,
+        identities: Mutex::new(HashMap::new()),
         logs: RwLock::new(HashMap::new()),
         stopping: Arc::new(AtomicBool::new(false)),
     });
@@ -731,6 +723,8 @@ fn serve(py: Python<'_>, root: PathBuf, ui: PathBuf, host: &str, port: u16) -> P
         runtime.block_on(async move {
             let listener = tokio::net::TcpListener::bind(address).await?;
             eprintln!("Experiment viewer: http://{address}");
+            eprintln!("Access key (username et): {key}");
+            eprintln!("HTTP is unencrypted. Use a trusted network or an HTTPS proxy.");
             let stopping = viewer.stopping.clone();
             axum::serve(listener, router(viewer, ui))
                 .with_graceful_shutdown(async move {

@@ -6,6 +6,7 @@ export interface LogFile {
 }
 
 export interface Run {
+  root: string;
   id: string;
   name: string;
   project: string;
@@ -47,6 +48,7 @@ export function apiUrl(path: string, params: Record<string, string | number | un
 export async function get<T>(path: string, params: Record<string, string | number | undefined> = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(apiUrl(path, params), {signal, cache: "no-store"});
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("et-auth-expired"));
     const body: {error?: string} = await response.json();
     throw new Error(body.error || `Request failed (${response.status})`);
   }
@@ -64,12 +66,30 @@ export function display(value: unknown): string {
   return value === null ? "null" : String(value);
 }
 
-export function align(histories: History[], metric: string): {x: number[]; ys: (number | null)[][]} {
-  const x = [...new Set(histories.flatMap(history => history.x))].sort((a, b) => a - b);
-  const ys = histories.map(history => {
+export function nearestIndex(values: ArrayLike<number>, target: number): number | null {
+  if (!values.length || !Number.isFinite(target)) return null;
+  let low = 0;
+  let high = values.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (values[middle] < target) low = middle + 1;
+    else high = middle;
+  }
+  return low > 0 && Math.abs(values[low - 1] - target) <= Math.abs(values[low] - target) ? low - 1 : low;
+}
+
+export function align(histories: History[], metric: string): {x: number[]; ys: (number | undefined)[][]} {
+  const series = histories.map(history => {
     const values = history.series.find(series => series.metric === metric)?.values;
-    const points = new Map(history.x.map((axis, index) => [axis, values?.[index] ?? null]));
-    return x.map(axis => points.get(axis) ?? null);
+    const points = new Map<number, number>();
+    history.x.forEach((axis, index) => {
+      const value = values?.[index];
+      if (typeof value === "number" && Number.isFinite(value)) points.set(axis, value);
+    });
+    return points;
   });
+  const x = [...new Set(series.flatMap(points => [...points.keys()]))].sort((a, b) => a - b);
+  // Undefined positions let uPlot connect each run's finite observations.
+  const ys = series.map(points => x.map(axis => points.get(axis)));
   return {x, ys};
 }

@@ -1,69 +1,134 @@
-:root {font-family: Inter, system-ui, -apple-system, sans-serif; color: #dce3ee; background: #10151d; font-size: 14px; color-scheme: dark}
-* {box-sizing: border-box}
-body {margin: 0}
-button, input, select {font: inherit; color: inherit; border: 1px solid #343d4b; background: #1b2330; border-radius: 6px; padding: 7px 10px}
-button {cursor: pointer}
-button:hover {background: #2c3850}
-button:disabled {opacity: .45; cursor: default}
-input:focus, select:focus, button:focus-visible {outline: 2px solid #8ba6ff; outline-offset: 2px}
-input[type=checkbox] {accent-color: #8ba6ff}
-header {height: 68px; border-bottom: 1px solid #293240; display: flex; justify-content: space-between; align-items: center; padding: 0 24px; background: #141b25}
-.brand {display: flex; align-items: center; gap: 12px}
-.brand b {color: #a1b5ff; font-size: 25px; letter-spacing: -2px; border: 1px solid #465376; border-radius: 9px; padding: 1px 9px 5px}
-.brand span {font-weight: 600}
-.brand small {display: block; font-size: 11px; font-weight: 400; color: #8b98ac; margin-top: 3px}
-.header-controls {display: flex; align-items: center; gap: 16px}
-.workspace {display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: calc(100vh - 68px)}
-aside {padding: 20px 14px; border-right: 1px solid #293240; background: #131923}
-aside > input {width: 100%; margin: 10px 0 18px}
-.section-label {font-size: 11px; letter-spacing: 1.2px; font-weight: 600; color: #8d9bb1}
-.run {display: flex; align-items: center; gap: 10px; padding: 12px 9px; cursor: pointer; border-radius: 7px; margin-bottom: 4px}
-.run.selected {background: #243149}
-.run:hover {background: #1e293b}
-.run-name {font-weight: 550; margin-bottom: 5px; word-break: break-word}
-.muted {color: #8f9bad; font-size: 12px}
-main {min-width: 0; padding: 25px 28px}
-.empty {padding: 15vh 0; text-align: center; color: #9aa8bd}
-h1 {font-size: 24px; margin: 0 0 9px; font-weight: 600}
-p {color: #9aa8bd}
-.run-heading {display: flex; align-items: center; justify-content: space-between; gap: 20px}
-.run-heading p {margin: 0 0 20px}
-#freshness {font-size: 12px; color: #929fb3}
-nav {display: flex; gap: 8px; border-bottom: 1px solid #293240; padding: 0 0 14px; margin-bottom: 20px}
-nav button {background: transparent; border-color: transparent}
-nav button.active {color: #b8c6ff; background: #26334d}
-.toolbar {display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 16px}
-.toolbar label {font-size: 11px; color: #9aa8bd}
-.toolbar label > input, .toolbar label > select {display: block; margin-top: 6px; max-width: 220px}
-.toolbar input {width: 110px}
-.toolbar .muted {flex-basis: 100%; margin-top: 2px}
-#metrics {display: flex; flex-wrap: wrap; gap: 8px; margin: 15px 0 22px; max-height: 160px; overflow: auto}
-.metric {padding: 5px 9px; background: #1a2230; border: 1px solid #303c50; border-radius: 6px; font-size: 12px}
-.metric input {margin-right: 7px}
-.charts {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 18px}
-.chart-card {min-width: 0; background: #151d29; border: 1px solid #2c3748; border-radius: 10px; padding: 16px}
-.chart-title {font-weight: 550; margin-bottom: 18px; word-break: break-word}
-.uplot {font-family: inherit; font-size: 11px; color: #a8b5c9}
-.u-legend {font-size: 11px}
-.u-cursor-x, .u-cursor-y {border-color: #788ca8!important}
-.tab-content {padding-top: 10px}
-.table-scroll {overflow: auto; max-height: 70vh; margin: 16px 0}
-table {border-collapse: collapse; width: 100%; font-size: 12px}
-td, th {padding: 10px 12px; border-bottom: 1px solid #2a3443; text-align: left; vertical-align: top}
-th {position: sticky; top: 0; background: #1c2635; white-space: nowrap}
-td {max-width: 350px; min-width: 100px; white-space: pre-wrap; overflow-wrap: anywhere}
-pre {background: #151d29; padding: 16px; border: 1px solid #2c3748; border-radius: 7px; overflow: auto; max-height: 55vh; font-size: 12px}
-#error, #warnings:not(:empty) {margin: 12px 0; padding: 12px; background: #402b22; border: 1px solid #79503a; border-radius: 7px; color: #efc29f; font-size: 13px}
-[hidden] {display: none!important}
-#current-directory {overflow-wrap: anywhere; margin: 10px 0 24px}
-.directory-picker {width: min(680px, 95vw); color: inherit; background: #141b25; border: 1px solid #465376; border-radius: 10px; padding: 24px}
-.directory-picker::backdrop {background: #0009}
-.path-controls {display: flex; gap: 8px; margin: 8px 0 16px}
-.path-controls input {flex: 1; min-width: 0}
-.directory-navigation {display: flex; gap: 12px; align-items: center}
-#browse-path {overflow-wrap: anywhere; font-size: 12px}
-#directory-list {display: grid; gap: 6px; max-height: 40vh; overflow: auto; margin: 16px 0}
-#directory-list button {text-align: left; overflow-wrap: anywhere}
-.directory-actions {display: flex; justify-content: end; gap: 8px; margin-top: 20px}
-#directory-error {color: #efc29f; overflow-wrap: anywhere}
-@media (max-width: 800px) {.workspace {grid-template-columns: 1fr} aside {border-right: 0; border-bottom: 1px solid #293240} #runs {max-height: 200px; overflow: auto} main {padding: 18px 14px} .run-heading {align-items: start; flex-direction: column; gap: 0} #freshness {margin-bottom: 15px} header {padding: 0 14px}}
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --secondary: oklch(0.97 0 0);
+    --secondary-foreground: oklch(0.205 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: oklch(0.556 0 0);
+    --accent: oklch(0.97 0 0);
+    --accent-foreground: oklch(0.205 0 0);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.922 0 0);
+    --input: oklch(0.922 0 0);
+    --ring: oklch(0.708 0 0);
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --radius: 0.625rem;
+    --sidebar: oklch(0.985 0 0);
+    --sidebar-foreground: oklch(0.145 0 0);
+    --sidebar-primary: oklch(0.205 0 0);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.97 0 0);
+    --sidebar-accent-foreground: oklch(0.205 0 0);
+    --sidebar-border: oklch(0.922 0 0);
+    --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+    --background: #101216;
+    --foreground: oklch(0.985 0 0);
+    --card: #181b21;
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: #9baaff;
+    --primary-foreground: #141a36;
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --accent-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.556 0 0);
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --sidebar: #14171c;
+    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent-foreground: oklch(0.985 0 0);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.556 0 0);
+}
+
+.uplot {font-family: inherit; font-size: 11px; color: var(--muted-foreground)}
+.u-cursor-x, .u-cursor-y {border-color: var(--muted-foreground) !important}
+button, [role="checkbox"], [role="switch"] {cursor: pointer}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}

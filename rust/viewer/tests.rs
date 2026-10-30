@@ -5,11 +5,31 @@ use tower::ServiceExt;
 pub(super) fn viewer(root: &Path) -> Arc<Viewer> {
     Arc::new(Viewer {
         root: root.canonicalize().unwrap(),
-        hosts: vec!["localhost:9110".into()],
-        runs: Mutex::new(HashMap::new()),
+        authorization: "Basic ZXQ6dGVzdC1rZXk=".into(),
+        cookie_name: "et_session_9110".into(),
+        auth: auth_store::AuthStore::open(None, "test-key".into()).unwrap(),
+        identities: Mutex::new(HashMap::new()),
         logs: RwLock::new(HashMap::new()),
         stopping: Arc::new(AtomicBool::new(false)),
     })
+}
+
+#[test]
+fn discovery_only_inspects_the_selected_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("project").join("run");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("metrics.jsonl"), b"{\"_step\":0,\"v\":1}\n").unwrap();
+    let viewer = viewer(directory.path());
+    assert!(viewer.discover(directory.path()).unwrap().is_empty());
+    let runs = viewer.discover(&child).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].name, "run");
+    assert_eq!(runs[0].project, "project");
+    std::fs::write(directory.path().join("metrics.jsonl"), b"{\"_step\":0}\n").unwrap();
+    let runs = viewer.discover(directory.path()).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].directory, directory.path());
 }
 
 #[test]
@@ -302,6 +322,7 @@ async fn viewer_lists_real_runs_and_rejects_unknown_paths_and_hosts() {
     let request = axum::http::Request::builder()
         .uri("/api/runs")
         .header("host", "localhost:9110")
+        .header("authorization", "Basic ZXQ6dGVzdC1rZXk=")
         .body(axum::body::Body::empty())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -312,6 +333,7 @@ async fn viewer_lists_real_runs_and_rejects_unknown_paths_and_hosts() {
     let request = axum::http::Request::builder()
         .uri("/api/run?run=../../outside")
         .header("host", "localhost:9110")
+        .header("authorization", "Basic ZXQ6dGVzdC1rZXk=")
         .body(axum::body::Body::empty())
         .unwrap();
     assert_eq!(
@@ -325,6 +347,77 @@ async fn viewer_lists_real_runs_and_rejects_unknown_paths_and_hosts() {
         .unwrap();
     assert_eq!(
         app.oneshot(request).await.unwrap().status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn authentication_covers_all_data_api_routes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = router(viewer(directory.path()), directory.path().to_path_buf());
+    for path in ["/api/root", "/api/directories", "/api/runs",
+        "/api/run", "/api/history", "/api/history/stream", "/api/records", "/api/session"] {
+        for authorization in ["", "Basic wrong", "Bearer test-key"] {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header("host", "192.0.2.1:9110")
+                .header("authorization", authorization)
+                .body(axum::body::Body::empty()).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+
+    }
+    for (origin, expected) in [
+        ("http://192.0.2.1:9110", StatusCode::OK),
+        ("https://192.0.2.1:9110", StatusCode::OK),
+        ("https://outside.example", StatusCode::FORBIDDEN),
+    ] {
+        let request = axum::http::Request::builder().uri("/api/root")
+            .header("host", "192.0.2.1:9110")
+            .header("origin", origin)
+            .header("authorization", "Basic ZXQ6dGVzdC1rZXk=")
+            .body(axum::body::Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(request).await.unwrap().status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn login_sessions_protect_data_without_a_browser_basic_auth_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("index.html"), "login shell").unwrap();
+    let app = router(viewer(directory.path()), directory.path().to_path_buf());
+    let request = |method: &str, path: &str, body: &str, cookie: &str, origin: &str| {
+        axum::http::Request::builder().method(method).uri(path)
+            .header("host", "localhost:9110").header("origin", origin)
+            .header("content-type", "application/json").header("cookie", cookie)
+            .body(axum::body::Body::from(body.to_owned())).unwrap()
+    };
+    let response = app.clone().oneshot(request("GET", "/", "", "", "http://localhost:9110")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app.clone().oneshot(request("POST", "/api/login", r#"{"key":"wrong"}"#, "", "http://localhost:9110")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let response = app.clone().oneshot(request("POST", "/api/login", r#"{"key":"test-key"}"#, "", "https://localhost:9110")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Secure"));
+    assert!(cookie.contains("Max-Age=2592000"));
+    assert!(!cookie.contains("test-key"));
+    let token = cookie.split(';').next().unwrap();
+    for path in ["/api/root", "/api/session"] {
+        let response = app.clone().oneshot(request("GET", path, "", token, "https://localhost:9110")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let response = app.clone().oneshot(request("POST", "/api/logout", "", token, "https://localhost:9110")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(response.headers()[header::SET_COOKIE].to_str().unwrap().contains("Max-Age=0"));
+    let response = app.clone().oneshot(request("GET", "/api/root", "", token, "https://localhost:9110")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = app.clone().oneshot(request("POST", "/api/login", r#"{"key":"test-key"}"#, "", "https://other.example")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let oversized = serde_json::to_string(&json!({"key": "a".repeat(2048)})).unwrap();
+    assert_eq!(app.oneshot(request("POST", "/api/login", &oversized, "", "http://localhost:9110")).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
 }

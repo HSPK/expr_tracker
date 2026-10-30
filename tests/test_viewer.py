@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import socket
@@ -9,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from urllib.request import urlopen as raw_urlopen
 
 import pytest
 
@@ -16,7 +18,7 @@ from expr_tracker import _native
 
 
 @pytest.fixture
-def viewer(tmp_path):
+def viewer(tmp_path, monkeypatch):
     log = tmp_path / "project" / "run"
     log.mkdir(parents=True)
     (log / "metrics.jsonl").write_text(
@@ -45,8 +47,8 @@ def viewer(tmp_path):
             sys.executable,
             "-c",
             "import sys; from pathlib import Path; from expr_tracker import _native;"
-            "_native.serve(Path(sys.argv[1]),Path(sys.argv[2]),'127.0.0.1',int(sys.argv[3]))",
-            str(tmp_path),
+            "_native.serve(Path(sys.argv[1]),Path(sys.argv[2]),'0.0.0.0',int(sys.argv[3]))",
+            str(log),
             str(assets),
             str(port),
         ],
@@ -55,6 +57,20 @@ def viewer(tmp_path):
     )
     base = f"http://127.0.0.1:{port}"
     try:
+        assert b"http://0.0.0.0:" in process.stderr.readline()
+        key_line = process.stderr.readline().decode().strip()
+        assert key_line.startswith("Access key (username et): ")
+        key = key_line.removeprefix("Access key (username et): ")
+        assert len(key) >= 43
+        authorization = "Basic " + base64.b64encode(f"et:{key}".encode()).decode()
+
+        def authenticated_open(url, **kwargs):
+            request = Request(url) if isinstance(url, str) else url
+            if not request.has_header("Authorization"):
+                request.add_header("Authorization", authorization)
+            return raw_urlopen(request, **kwargs)
+
+        monkeypatch.setattr(sys.modules[__name__], "urlopen", authenticated_open)
         deadline = time.monotonic() + 15
         while True:
             if process.poll() is not None:
@@ -148,9 +164,9 @@ def test_viewer_rejects_invalid_query_bounds_and_cross_origin(viewer):
     assert denied.value.code == 403
 
 
-def test_native_viewer_rejects_network_binding(tmp_path):
-    with pytest.raises(ValueError, match="loopback"):
-        _native.serve(tmp_path, tmp_path, "0.0.0.0", 9110)
+def test_native_viewer_rejects_invalid_binding(tmp_path):
+    with pytest.raises(ValueError, match="IP address"):
+        _native.serve(tmp_path, tmp_path, "invalid-host", 9110)
 
 
 def test_span_events_are_not_merged_and_step_ranges_apply(viewer):
@@ -169,13 +185,13 @@ def test_server_directory_browser_lists_only_directories_and_canonicalizes(viewe
     root = log.parents[1]
     (root / ".hidden").mkdir()
     (root / "ordinary.txt").write_text("not a directory")
-    listing = fetch(base, "/api/directories")
+    listing = fetch(base, "/api/directories?" + urlencode({"path": str(root)}))
     assert listing["path"] == str(root.resolve())
     assert listing["parent"] == str(root.parent.resolve())
     assert [entry["name"] for entry in listing["directories"]] == [".hidden", "project"]
-    nested = fetch(base, "/api/directories?" + urlencode({"path": "project/../project/run"}))
+    nested = fetch(base, "/api/directories?" + urlencode({"path": "../run"}))
     assert nested["path"] == str(log.resolve())
-    assert fetch(base, "/api/root")["path"] == str(root.resolve())
+    assert fetch(base, "/api/root")["path"] == str(log.resolve())
 
 
 def test_request_scoped_roots_do_not_conflict_across_concurrent_pages(viewer, tmp_path_factory):
@@ -186,14 +202,14 @@ def test_request_scoped_roots_do_not_conflict_across_concurrent_pages(viewer, tm
     other_run.mkdir(parents=True)
     (other_run / "metrics.jsonl").write_text('{"_step":9,"_time":10,"other":42}\n')
     (other_run / "config.json").write_text('{"other":true}')
-    root_query = urlencode({"root": str(other)})
+    root_query = urlencode({"root": str(other_run)})
     remote = fetch(base, "/api/runs?" + root_query)[0]
     assert remote["id"] != original
     assert fetch(base, "/api/directories?" + urlencode({"path": str(other)}))["path"] == str(other)
 
     def query(at):
         if at % 2:
-            args = {"root": str(other), "run": remote["id"]}
+            args = {"root": str(other_run), "run": remote["id"]}
             expected = "other"
         else:
             args = {"run": original}
@@ -206,7 +222,7 @@ def test_request_scoped_roots_do_not_conflict_across_concurrent_pages(viewer, tm
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(query, range(32)))
-    assert fetch(base, "/api/root")["path"] == str(log.parents[1])
+    assert fetch(base, "/api/root")["path"] == str(log)
     with pytest.raises(HTTPError) as wrong_scope:
         fetch(base, "/api/run?" + urlencode({"run": remote["id"]}))
     assert wrong_scope.value.code == 404
@@ -223,12 +239,29 @@ def test_server_directory_errors_are_explicit(viewer, endpoint, param):
 
 
 @pytest.mark.parametrize("endpoint", ["/api/directories", "/api/root", "/api/runs"])
-@pytest.mark.parametrize("headers", [{"Host": "untrusted.example"}, {"Origin": "https://untrusted.example"}])
-def test_directory_endpoints_preserve_host_and_origin_guards(viewer, endpoint, headers):
+def test_directory_endpoints_preserve_origin_guard(viewer, endpoint):
     base, _, _ = viewer
-    with pytest.raises(HTTPError) as denied, urlopen(Request(base + endpoint, headers=headers), timeout=10):
+    with pytest.raises(HTTPError) as denied, urlopen(Request(base + endpoint, headers={"Origin": "https://untrusted.example"}), timeout=10):
         pass
     assert denied.value.code == 403
+
+
+@pytest.mark.parametrize("endpoint", ["/api/root", "/api/directories", "/api/runs", "/api/run", "/api/history", "/api/history/stream", "/api/records", "/api/session"])
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic wrong-key"}])
+def test_all_viewer_routes_require_the_random_key(viewer, endpoint, headers):
+    base, _, _ = viewer
+    with pytest.raises(HTTPError) as denied:
+        raw_urlopen(Request(base + endpoint, headers=headers), timeout=10)
+    assert denied.value.code == 401
+    assert denied.value.headers["WWW-Authenticate"] is None
+
+
+def test_login_shell_is_public_but_data_is_not(viewer):
+    base, _, _ = viewer
+    with raw_urlopen(base, timeout=10) as response:
+        assert response.status == 200
+        assert "Experiment tracker" in response.read().decode()
+        assert response.headers.get("WWW-Authenticate") is None
 
 
 def test_directory_aliases_and_escaped_segments(viewer, tmp_path_factory):
@@ -239,7 +272,7 @@ def test_directory_aliases_and_escaped_segments(viewer, tmp_path_factory):
         alias.symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("Directory symlinks are unavailable")
-    listing = fetch(base, "/api/directories")
+    listing = fetch(base, "/api/directories?" + urlencode({"path": str(log.parents[1])}))
     assert "alias" in [entry["name"] for entry in listing["directories"]]
     assert fetch(base, "/api/directories?" + urlencode({"path": str(alias)}))["path"] == str(outside)
     segment = outside / "segment.jsonl"
@@ -266,3 +299,143 @@ def test_directory_permission_denied_is_not_an_empty_listing(viewer):
         assert "Cannot access server directory" in json.load(error.value)["error"]
     finally:
         denied_path.chmod(0o700)
+
+
+def test_runs_only_load_the_explicit_directory_without_recursion(viewer):
+    base, run, log = viewer
+    for parent in (log.parent, log.parents[1]):
+        assert fetch(base, "/api/runs?" + urlencode({"root": str(parent)})) == []
+    assert fetch(base, "/api/runs?" + urlencode({"root": str(log)}))[0]["id"] == run
+    child = log / "nested-run"
+    child.mkdir()
+    (child / "metrics.jsonl").write_text('{"_step":0,"nested":1}\n')
+    assert len(fetch(base, "/api/runs")) == 1
+    nested = fetch(base, "/api/runs?" + urlencode({"root": str(child)}))
+    assert len(nested) == 1
+    assert nested[0]["id"] != run
+
+
+def test_metadata_only_does_not_require_valid_config_sidecars(viewer):
+    base, run, log = viewer
+    (log / "config.json").write_text("invalid JSON")
+    data = fetch(base, f"/api/run?run={run}&metadata_only=true")
+    assert data["config"] == {}
+    assert data["rows"] == 3
+    with pytest.raises(HTTPError):
+        fetch(base, f"/api/run?run={run}")
+
+
+def test_run_identity_uses_tracker_metadata_and_refreshes_its_cache(viewer):
+    base, run, log = viewer
+    (log / "config.json").unlink()
+    config = log / "config.trainer-r0.json"
+    config.write_text(json.dumps({"tracker": {"name": "actual-training-run", "project": "research"}}))
+    listed = fetch(base, "/api/runs")[0]
+    assert listed["id"] == run
+    assert listed["name"] == "actual-training-run"
+    assert listed["project"] == "research"
+    assert fetch(base, f"/api/run?run={run}&metadata_only=true")["run"]["name"] == "actual-training-run"
+    config.write_text(json.dumps({"tracker": {"name": "renamed-training-run", "project": "another-project"}}))
+    assert fetch(base, "/api/runs")[0]["name"] == "renamed-training-run"
+    (log / "config.json").write_text(json.dumps({"tracker": {"name": "primary-name"}}))
+    assert fetch(base, "/api/runs")[0]["name"] == "primary-name"
+    (log / "config.json").write_text("not JSON")
+    assert fetch(base, f"/api/run?run={run}&metadata_only=true")["run"]["name"] == log.name
+
+
+def test_stream_preserves_6001_points_for_120_metrics_in_bounded_frames(viewer):
+    base, run, log = viewer
+    metrics = [f"train/m{i:03}" for i in range(120)]
+    with (log / "metrics.jsonl").open("w") as output:
+        for step in range(6001):
+            row = {"_step": step, "_time": step + 1, **{metric: step + i for i, metric in enumerate(metrics)}}
+            if step == 10:
+                row[metrics[0]] = float("nan")
+            output.write(json.dumps(row) + "\n")
+    args = urlencode({"run": run, "metrics": json.dumps(metrics), "max_points": 10000})
+    with urlopen(base + "/api/history/stream?" + args, timeout=30) as response:
+        assert response.headers["Content-Type"] == "application/x-ndjson"
+        start = json.loads(response.readline())
+        assert start["type"] == "start"
+        assert start["metrics"] == metrics
+        assert start["total"] == 6001
+        frames = [json.loads(line) for line in response]
+    assert frames[-1]["type"] == "end"
+    assert frames[-1]["nonfinite"][0] == 1
+    chunks = frames[:-1]
+    assert all(frame["type"] == "points" and len(frame["x"]) <= 256 for frame in chunks)
+    assert [x for frame in chunks for x in frame["x"]] == list(range(6001))
+    assert all(len(frame["ys"]) == 120 for frame in chunks)
+    assert [y for frame in chunks for y in frame["ys"][119]] == list(range(119, 6120))
+    # Disconnecting an early reader must release the per-log query lock.
+    with urlopen(base + "/api/history/stream?" + args, timeout=10) as response:
+        assert json.loads(response.readline())["type"] == "start"
+    assert fetch(base, f"/api/run?run={run}&metadata_only=true")["rows"] == 6001
+
+
+def test_stream_reports_query_failures_and_validates_limits(viewer):
+    base, run, _ = viewer
+    for args in ({"metrics": "[]"}, {"metrics": '["loss"]', "max_points": 20001}):
+        with pytest.raises(HTTPError) as failed:
+            fetch(base, "/api/history/stream?" + urlencode({"run": run, **args}))
+        assert failed.value.code == 400
+    args = urlencode({"run": run, "metrics": '["loss"]', "file": "missing.jsonl"})
+    with urlopen(base + "/api/history/stream?" + args, timeout=10) as response:
+        assert json.loads(response.readline())["type"] == "error"
+
+
+def test_persisted_login_and_logout_survive_server_restarts(tmp_path):
+    assets = Path(__file__).parents[1] / "src" / "expr_tracker" / "_web"
+    auth_file = tmp_path / "private" / "auth.json"
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    process = None
+
+    def start():
+        nonlocal process
+        process = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys; from pathlib import Path; from expr_tracker import _native;"
+             "_native.serve(Path(sys.argv[1]),Path(sys.argv[2]),'127.0.0.1',int(sys.argv[3]),auth_file=Path(sys.argv[4]))",
+             str(tmp_path), str(assets), str(port), str(auth_file)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        assert b"Experiment viewer:" in process.stderr.readline()
+        line = process.stderr.readline().decode().strip()
+        assert line.startswith("Access key (username et): ")
+        return line.removeprefix("Access key (username et): ")
+
+    def stop():
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=10)
+
+    try:
+        key = start()
+        request = Request(base + "/api/login", data=json.dumps({"key": key}).encode(),
+                          headers={"Content-Type": "application/json"})
+        with raw_urlopen(request, timeout=10) as response:
+            cookie = response.headers["Set-Cookie"]
+            assert "Max-Age=2592000" in cookie
+            cookie = cookie.split(";")[0]
+        if os.name == "posix":
+            assert auth_file.stat().st_mode & 0o777 == 0o600
+        stop()
+        assert start() == key
+        with raw_urlopen(Request(base + "/api/session", headers={"Cookie": cookie}), timeout=10) as response:
+            assert json.load(response)["authenticated"]
+        with raw_urlopen(Request(base + "/api/logout", method="POST", headers={"Cookie": cookie}), timeout=10) as response:
+            assert response.status == 204
+        stop()
+        assert start() == key
+        with pytest.raises(HTTPError) as expired:
+            raw_urlopen(Request(base + "/api/session", headers={"Cookie": cookie}), timeout=10)
+        assert expired.value.code == 401
+    finally:
+        stop()

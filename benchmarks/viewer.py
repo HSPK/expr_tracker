@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 def process_memory(pid: int) -> dict[str, int]:
@@ -29,12 +30,14 @@ def process_memory(pid: int) -> dict[str, int]:
     return fields
 
 
-def request(base: str, endpoint: str, **parameters):
+def request(base: str, authorization: str, endpoint: str, **parameters):
     started = time.perf_counter_ns()
     url = base + endpoint
     if parameters:
         url += "?" + urlencode(parameters)
-    with urlopen(url, timeout=120) as response:
+    with urlopen(
+        Request(url, headers={"Authorization": authorization}), timeout=120
+    ) as response:
         value = json.load(response)
     return value, (time.perf_counter_ns() - started) / 1e6
 
@@ -75,6 +78,8 @@ def main():
                     str(source),
                     "--port",
                     str(port),
+                    "--auth-file",
+                    str(Path(scratch) / "viewer-auth.json"),
                 ],
                 env=environment,
                 stdout=subprocess.DEVNULL,
@@ -83,12 +88,20 @@ def main():
             )
             base = f"http://127.0.0.1:{port}"
             try:
+                server.stderr.readline()
+                key_line = server.stderr.readline().strip()
+                if not key_line.startswith("Access key (username et): "):
+                    raise RuntimeError("Viewer did not generate an access key")
+                key = key_line.removeprefix("Access key (username et): ")
+                authorization = (
+                    "Basic " + base64.b64encode(f"et:{key}".encode()).decode()
+                )
                 deadline = time.monotonic() + 20
                 while True:
                     if server.poll() is not None:
                         raise RuntimeError(server.stderr.read())
                     try:
-                        runs, discovery = request(base, "/api/runs")
+                        runs, discovery = request(base, authorization, "/api/runs")
                         break
                     except URLError:
                         if time.monotonic() > deadline:
@@ -99,12 +112,13 @@ def main():
                 assert len(runs) == 1
                 run = runs[0]["id"]
                 ready = process_memory(server.pid)
-                detail, cold = request(base, "/api/run", run=run)
+                detail, cold = request(base, authorization, "/api/run", run=run)
                 assert detail["rows"] == rows
                 chart_times, range_times, record_times = [], [], []
                 for _ in range(10):
                     chart, elapsed = request(
                         base,
+                        authorization,
                         "/api/history",
                         run=run,
                         metrics=json.dumps(["loss", "acc"]),
@@ -116,6 +130,7 @@ def main():
                     chart_times.append(elapsed)
                     ranged, elapsed = request(
                         base,
+                        authorization,
                         "/api/history",
                         run=run,
                         metrics=json.dumps(["loss"]),
@@ -125,7 +140,9 @@ def main():
                     )
                     assert ranged["total"] == 1000
                     range_times.append(elapsed)
-                    records, elapsed = request(base, "/api/records", run=run, limit=100)
+                    records, elapsed = request(
+                        base, authorization, "/api/records", run=run, limit=100
+                    )
                     assert len(records["records"]) == 100
                     record_times.append(elapsed)
                 parts = source / "metrics.jsonl.parts"
@@ -147,7 +164,9 @@ def main():
                             )
                             + "\n"
                         )
-                refreshed, incremental = request(base, "/api/run", run=run)
+                refreshed, incremental = request(
+                    base, authorization, "/api/run", run=run
+                )
                 assert refreshed["rows"] == rows + 100
                 result = {
                     "repeat": repeat,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -30,16 +31,33 @@ def main():
     "--root",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Initial run/project directory; the UI can select other server directories.",
+    help="Starting directory for the picker; runs must be added manually in the UI.",
 )
-@click.option("--host", default="127.0.0.1", show_default=True, help="Loopback IP.")
+@click.option("--host", default="0.0.0.0", show_default=True, help="Listen IP.")
 @click.option("--port", default=9110, type=click.IntRange(1, 65535), show_default=True)
-def serve(root: Path, host: str, port: int):
-    """View local JSONL experiments in a read-only browser workspace."""
+@click.option(
+    "--auth-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Private authentication state file; defaults to the user state directory.",
+)
+def serve(root: Path, host: str, port: int, auth_file: Path | None):
+    """View JSONL experiments with a persistent access key and remembered login."""
     from . import _native
 
+    if auth_file is None:
+        state = Path(os.environ.get("XDG_STATE_HOME") or ".")
+        if not state.is_absolute():
+            state = Path.home() / ".local/state"
+        auth_file = state / "expr_tracker" / f"viewer-auth-{port}.json"
     try:
-        _native.serve(root, Path(__file__).parent / "_web", host, port)
+        _native.serve(
+            root,
+            Path(__file__).parent / "_web",
+            host,
+            port,
+            auth_file=auth_file,
+            initial_key=os.environ.get("ET_VIEWER_INITIAL_KEY"),
+        )
     except (OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
 
