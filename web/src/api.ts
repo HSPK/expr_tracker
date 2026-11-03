@@ -47,6 +47,18 @@ export function apiUrl(path: string, params: Record<string, string | number | un
 
 export async function get<T>(path: string, params: Record<string, string | number | undefined> = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(apiUrl(path, params), {signal, cache: "no-store"});
+  return readResponse<T>(response);
+}
+
+export async function put<T>(path: string, value: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method: "PUT", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(value), signal, cache: "no-store",
+  });
+  return readResponse<T>(response);
+}
+
+async function readResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("et-auth-expired"));
     const body: {error?: string} = await response.json();

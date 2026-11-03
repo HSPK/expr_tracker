@@ -97,6 +97,7 @@ include = [
     { path = "web/package-lock.json", format = "sdist" },
     { path = "web/components.json", format = "sdist" },
     { path = "web/index.html", format = "sdist" },
+    { path = "web/public/**/*", format = "sdist" },
     { path = "web/tsconfig.json", format = "sdist" },
     { path = "web/vite.config.ts", format = "sdist" },
     { path = "web/vitest.config.ts", format = "sdist" },

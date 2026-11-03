@@ -18,13 +18,13 @@ through HTTPS). Keys are not stored in browser local storage or URLs.
 Login is remembered for 30 days, including browser and server restarts.
 **Sign out** revokes the session and clears its cookie. Scripted clients can still use HTTP Basic
 with username `et` and the startup key. Previously added runs are restored after login.
-`--root` only sets the directory picker's starting location. Use `--port` to
+`--root` sets the directory picker's initial location until a shared location is saved. Use `--port` to
 choose another local port. Add up to six runs to the workspace and use their
 checkboxes to compare them. Removing a run from the sidebar only removes it
 from the workspace, not from disk. Each run has its own stream/rank selector;
 sources are never silently merged.
 
-`et serve` stores the key and active sessions in
+`et serve` stores the key, active sessions, and shared workspace in
 `$XDG_STATE_HOME/expr_tracker/viewer-auth-<port>.json`, or
 `~/.local/state/expr_tracker/viewer-auth-<port>.json` when that variable is unset
 or relative. The file is private (`0600` on Unix), atomically updated, and locked
@@ -44,7 +44,7 @@ Display names come from `tracker.name` and `tracker.project` in the run's config
 not necessarily the directory basename. The viewer prefers `config.json`, then
 `config.trainer-r0.json`, then the first stream config. This optional identity
 read is size-limited and cached until the chosen config changes; missing or
-invalid identity metadata falls back to directory names. Saved browser entries
+invalid identity metadata falls back to directory names. Saved workspace entries
 refresh their display names automatically.
 The directory path is shown in the picker's editable path field.
 This is not a browser upload picker: with SSH forwarding, paths
@@ -52,16 +52,27 @@ refer to the remote training host, not your laptop. Relative paths are resolved
 against the startup `--root`; absolute paths can select any directory accessible
 to the server process, including directories outside the startup root.
 
-Added runs, their selected sources, colors, and checkbox states are saved in this
-browser's local storage and restored on reload. Removing a run updates that saved
-list. No metric data, config contents, or access keys are saved there. Different
-tabs do not change each other's live selection; a new tab or reload reads the
-last saved list. Live and manual refresh only reload explicitly added run
-directories. The URL separately saves the picker's starting location.
-If browser storage is unavailable, a warning is shown and runs remain usable
-for the current page. Unavailable saved directories remain listed with errors
-rather than being silently discarded.
-Files are never uploaded, modified, or deleted. Browsing directories
+Added runs, their selected sources, colors, checkbox states, and the picker's
+last added directory are saved on the server, alongside its private authentication
+state. All browsers signed in to the same viewer share this workspace; visible
+pages check for changes every three seconds, even when **Live** is off, and also
+when focused. Reloading or restarting the server retains the saved workspace.
+Concurrent edits are revision-checked: a stale edit is rejected and the latest
+workspace is reloaded instead of silently overwriting another browser's changes.
+Loading or saving failures display an error and retry control; failed saves do
+not replace the last confirmed state. Removing a run only updates the shared
+list, not the experiment files. Unavailable saved directories remain listed
+with errors rather than being silently discarded.
+
+Run directories are no longer read from or written to browser local storage.
+Legacy browser-only lists are not automatically published to the shared server;
+add those directories once to share them. Theme and per-chart preferences remain
+local to each browser. No metric data or experiment config contents are persisted
+in the shared workspace. Live and manual refresh only reload explicitly added
+run directories. A `?root=...` bookmark can override the picker's starting location
+for that page until a run is added.
+
+Experiment files are never uploaded, modified, or deleted. Browsing directories
 with more than 10,000 entries fails explicitly; enter a child directory path
 directly instead.
 

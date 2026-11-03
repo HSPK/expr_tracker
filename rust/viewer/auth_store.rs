@@ -16,6 +16,8 @@ struct Saved {
     version: u8,
     key: String,
     sessions: Vec<Session>,
+    #[serde(default)]
+    workspace: workspace::Workspace,
 }
 
 pub(super) struct AuthStore {
@@ -49,6 +51,7 @@ impl AuthStore {
             version: 1,
             key,
             sessions: Vec::new(),
+            workspace: workspace::Workspace::default(),
         };
         let mut lock = None;
         let path = path
@@ -115,6 +118,7 @@ impl AuthStore {
         {
             return Err(invalid_state());
         }
+        saved.workspace.validate().map_err(|_| invalid_state())?;
         let store = Self {
             data: Mutex::new(saved),
             path,
@@ -142,6 +146,29 @@ impl AuthStore {
 
     pub(super) fn key(&self) -> String {
         self.data.lock().key.clone()
+    }
+
+    pub(super) fn workspace(&self) -> workspace::Workspace {
+        self.data.lock().workspace.clone()
+    }
+
+    pub(super) fn save_workspace(&self, mut workspace: workspace::Workspace) -> Result<workspace::Workspace> {
+        workspace.validate()?;
+        let mut data = self.data.lock();
+        if workspace.revision != data.workspace.revision {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Workspace changed in another browser. Shared runs have been reloaded; please try again.".into(),
+            ));
+        }
+        workspace.revision = workspace.revision.checked_add(1)
+            .filter(|revision| *revision < (1u64 << 53))
+            .ok_or_else(|| invalid("Workspace revision limit reached"))?;
+        let mut next = data.clone();
+        next.workspace = workspace.clone();
+        self.persist(&next)?;
+        *data = next;
+        Ok(workspace)
     }
 
     pub(super) fn contains_at(&self, token: &str, now: u64) -> bool {

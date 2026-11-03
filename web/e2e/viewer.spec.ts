@@ -61,6 +61,10 @@ test.beforeAll(async () => {
 test.beforeEach(async ({context}) => {
   const response = await context.request.post(`${address}/api/login`, {data: {key}});
   expect(response.status()).toBe(204);
+  const workspace = await (await context.request.get(`${address}/api/workspace`)).json();
+  expect((await context.request.put(`${address}/api/workspace`, {
+    data: {...workspace, root: directory, runs: [], selected: []},
+  })).status()).toBe(200);
 });
 
 test.afterAll(async () => {
@@ -105,6 +109,56 @@ test("startup and refresh never load runs before manual selection", async ({page
   await page.waitForTimeout(3200);
   await expect(page.locator(".run")).toHaveCount(0);
   expect(queries).toEqual([]);
+  const icon = page.locator('link[rel="icon"]');
+  await expect(icon).toHaveAttribute("href", "/favicon.svg");
+  const response = await page.request.get(`${address}/favicon.svg`);
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toContain("image/svg+xml");
+  const iconPaths = await page.evaluate(svg =>
+    [...new DOMParser().parseFromString(svg, "image/svg+xml").querySelectorAll("path")].map(path => path.getAttribute("d")),
+    await response.text());
+  expect(iconPaths).toEqual(await page.locator("header .lucide-activity path").evaluateAll(paths =>
+    paths.map(path => path.getAttribute("d"))));
+});
+
+test("workspace loading failures cannot overwrite saved runs or use local storage", async ({page}) => {
+  let writes = 0;
+  let unavailable = true;
+  await page.addInitScript(() => localStorage.setItem("et-workspace-v1", JSON.stringify({
+    version: 1, runs: [{id: "stale-browser-run"}], selected: ["stale-browser-run"],
+  })));
+  await page.route("**/api/workspace", async route => {
+    if (route.request().method() === "PUT") writes++;
+    if (unavailable) await route.fulfill({status: 503, json: {error: "Workspace unavailable"}});
+    else await route.continue();
+  });
+  await page.goto(address);
+  await expect(page.getByRole("alert")).toContainText("Workspace unavailable");
+  await expect(page.getByRole("button", {name: "Add run directory", exact: true})).toBeDisabled();
+  expect(writes).toBe(0);
+  unavailable = false;
+  await page.getByRole("button", {name: "Retry workspace sync"}).click();
+  await expect(page.getByRole("button", {name: "Add run directory", exact: true})).toBeEnabled();
+  await expect(page.locator(".run")).toHaveCount(0);
+  expect(writes).toBe(0);
+});
+
+test("failed server saves remain visible and do not change the workspace", async ({page}) => {
+  await page.goto(address);
+  await addRun(page, join(directory, "demo", "training"));
+  await page.route("**/api/workspace", async route => {
+    if (route.request().method() === "PUT") await route.fulfill({status: 500, json: {error: "Unable to persist"}});
+    else await route.continue();
+  });
+  await page.getByRole("checkbox", {name: "training", exact: true}).click();
+  await expect(page.getByRole("alert")).toContainText("Unable to persist");
+  await expect(page.getByRole("checkbox", {name: "training", exact: true})).toBeChecked();
+  await page.unroute("**/api/workspace");
+  await page.getByRole("checkbox", {name: "training", exact: true}).uncheck();
+  await expect(page.getByRole("checkbox", {name: "training", exact: true})).not.toBeChecked();
+  await expect(page.getByRole("checkbox", {name: "training", exact: true})).toBeEnabled();
+  await page.reload();
+  await expect(page.getByRole("checkbox", {name: "training", exact: true})).not.toBeChecked();
 });
 
 test("opens manually added rotated logs, renders charts and inspects exact records", async ({page}) => {
@@ -125,12 +179,14 @@ test("opens manually added rotated logs, renders charts and inspects exact recor
   expect(errors).toEqual([]);
 });
 
-test("adds runs from different paths without scanning parents and keeps pages independent", async ({page, context}) => {
+test("syncs added directories, sources, selection and removals across browsers", async ({page, browser}) => {
   await page.goto(address);
   await expect(page.getByRole("switch", {name: "Live"})).toHaveAttribute("aria-checked", "false");
   await addRun(page, join(directory, "demo", "training"));
   await expect(page.locator(".chart-card")).toContainText("loss");
-  const other = await context.newPage();
+  const remote = await browser.newContext();
+  expect((await remote.request.post(`${address}/api/login`, {data: {key}})).status()).toBe(204);
+  const other = await remote.newPage();
   await other.goto(address);
   await expect(other.getByRole("button", {name: "Add run directory", exact: true})).toBeEnabled();
   await expect(other.locator(".run")).toHaveCount(1);
@@ -160,13 +216,22 @@ test("adds runs from different paths without scanning parents and keeps pages in
   await expect(page.locator('[data-metric="accuracy"]')).toBeVisible();
   await addRun(page, join(alternate, "other-run"));
   await expect(page.locator(".run")).toHaveCount(2);
-  await other.getByRole("button", {name: "Refresh", exact: true}).click();
-  await expect(other.locator(".run")).toHaveCount(1);
+  await expect(other.locator(".run")).toHaveCount(2);
+  await expect(other.getByRole("checkbox", {name: "training", exact: true})).not.toBeChecked();
+  await page.getByRole("combobox", {name: "Source for other-run"}).click();
+  await page.getByRole("option", {name: "eval · rank 0", exact: true}).click();
+  await expect(other.getByRole("combobox", {name: "Source for other-run"})).toHaveAttribute("title", "metrics.eval.jsonl");
   await page.reload();
   await expect(page.locator(".run")).toHaveCount(2);
   await expect(page.locator(".run [role=checkbox][data-state=checked]")).toHaveCount(1);
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
   await expect(page.getByLabel("Server directory path")).toHaveValue(join(alternate, "other-run"));
+  await page.getByRole("button", {name: "Cancel", exact: true}).click();
+  await other.getByRole("button", {name: "Remove training", exact: true}).click();
+  await expect(page.locator(".run")).toHaveCount(1);
+  expect(await page.evaluate(() => localStorage.getItem("et-workspace-v1"))).toBeNull();
+  expect(await other.evaluate(() => localStorage.getItem("et-workspace-v1"))).toBeNull();
+  await remote.close();
 });
 
 test("restores run selection and source on reload and persists removals", async ({page}) => {
@@ -177,6 +242,7 @@ test("restores run selection and source on reload and persists removals", async 
   await page.getByRole("combobox", {name: "Source for other-run"}).click();
   await page.getByRole("option", {name: "eval · rank 0", exact: true}).click();
   await page.getByRole("checkbox", {name: "training", exact: true}).uncheck();
+  await expect(page.getByRole("checkbox", {name: "training", exact: true})).toBeEnabled();
   const color = await page.getByRole("checkbox", {name: "other-run", exact: true}).getAttribute("style");
   await page.reload();
   await expect(page.locator(".run")).toHaveCount(2);
@@ -186,6 +252,8 @@ test("restores run selection and source on reload and persists removals", async 
   await expect(page.getByRole("combobox", {name: "Source for other-run"})).toHaveAttribute("title", "metrics.eval.jsonl");
   await expect(page.locator('[data-metric="accuracy"]')).toHaveAttribute("data-plot-points", "1");
   await page.getByRole("button", {name: "Remove training", exact: true}).click();
+  await expect(page.locator(".run")).toHaveCount(1);
+  await expect(page.getByRole("checkbox", {name: "other-run", exact: true})).toBeEnabled();
   await page.reload();
   await expect(page.locator(".run")).toHaveCount(1);
   await expect(page.getByRole("checkbox", {name: "other-run", exact: true})).toBeChecked();
@@ -610,14 +678,9 @@ test("names tracker directories from metadata and paints near-one sampler mass",
     }
     return matching;
   })).toBeGreaterThan(50);
-  await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem("et-workspace-v1")!);
-    saved.runs[0].name = "tracker";
-    localStorage.setItem("et-workspace-v1", JSON.stringify(saved));
-  });
+  await writeFile(join(root, "config.trainer-r0.json"), JSON.stringify({tracker: {name: "renamed-r15-run", project: "terminal_agent"}}));
   await page.reload();
-  await expect(page.getByRole("checkbox", {name: "actual-r15-run", exact: true})).toBeVisible();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("et-workspace-v1")!).runs[0].name)).toBe("actual-r15-run");
+  await expect(page.getByRole("checkbox", {name: "renamed-r15-run", exact: true})).toBeVisible();
 });
 
 test("recovers stream failures while rapidly searching reward", async ({page}) => {

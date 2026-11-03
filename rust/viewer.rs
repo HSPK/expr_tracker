@@ -65,7 +65,7 @@ fn invalid(message: impl Into<String>) -> Error {
     Error(StatusCode::BAD_REQUEST, message.into())
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct LogFile {
     name: String,
     kind: String,
@@ -104,6 +104,7 @@ mod stream;
 mod auth;
 mod auth_store;
 mod identity;
+mod workspace;
 
 fn log_file(name: &str) -> Option<LogFile> {
     let stem = name.strip_suffix(".jsonl")?;
@@ -673,6 +674,8 @@ fn router(viewer: Arc<Viewer>, ui: PathBuf) -> Router {
         .route("/api/session", axum::routing::get(auth::session))
         .route("/api/logout", axum::routing::post(auth::logout))
         .route("/api/root", axum::routing::get(directories::location))
+        .route("/api/workspace", axum::routing::get(workspace::load).put(workspace::save)
+            .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)))
         .route("/api/directories", axum::routing::get(directories::browse))
         .route("/api/runs", axum::routing::get(runs))
         .route("/api/run", axum::routing::get(details))

@@ -355,7 +355,7 @@ async fn viewer_lists_real_runs_and_rejects_unknown_paths_and_hosts() {
 async fn authentication_covers_all_data_api_routes() {
     let directory = tempfile::tempdir().unwrap();
     let app = router(viewer(directory.path()), directory.path().to_path_buf());
-    for path in ["/api/root", "/api/directories", "/api/runs",
+    for path in ["/api/root", "/api/workspace", "/api/directories", "/api/runs",
         "/api/run", "/api/history", "/api/history/stream", "/api/records", "/api/session"] {
         for authorization in ["", "Basic wrong", "Bearer test-key"] {
             let request = axum::http::Request::builder()
@@ -382,6 +382,45 @@ async fn authentication_covers_all_data_api_routes() {
             .body(axum::body::Body::empty()).unwrap();
         assert_eq!(app.clone().oneshot(request).await.unwrap().status(), expected);
     }
+}
+
+#[tokio::test]
+async fn workspace_api_shares_updates_and_protects_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = router(viewer(directory.path()), directory.path().to_path_buf());
+    let request = |method: &str, body: String, authorization: &str, origin: &str| {
+        axum::http::Request::builder().method(method).uri("/api/workspace")
+            .header("host", "localhost:9110")
+            .header("origin", origin)
+            .header("authorization", authorization)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body)).unwrap()
+    };
+    let auth = "Basic ZXQ6dGVzdC1rZXk=";
+    let origin = "http://localhost:9110";
+    let response = app.clone().oneshot(request("GET", String::new(), auth, origin)).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let mut saved: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(saved["revision"], 0);
+    assert_eq!(saved["root"], json!(directory.path().canonicalize().unwrap()));
+    assert_eq!(saved["runs"], json!([]));
+    saved["root"] = json!("/shared/experiments");
+    for (authorization, origin, expected) in [
+        ("", origin, StatusCode::UNAUTHORIZED),
+        (auth, "https://other.example", StatusCode::FORBIDDEN),
+        (auth, origin, StatusCode::OK),
+        (auth, origin, StatusCode::CONFLICT),
+    ] {
+        let response = app.clone().oneshot(request("PUT", saved.to_string(), authorization, origin)).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let response = app.clone().oneshot(request("GET", String::new(), auth, origin)).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let loaded: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(loaded["revision"], 1);
+    assert_eq!(loaded["root"], "/shared/experiments");
+    let response = app.oneshot(request("PUT", " ".repeat(128 * 1024 + 1), auth, origin)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

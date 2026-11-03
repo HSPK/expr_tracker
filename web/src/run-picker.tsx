@@ -14,7 +14,7 @@ interface Listing {
 export function RunPicker({path, onClose, onAdd}: {
   path: string;
   onClose: () => void;
-  onAdd: (run: Run) => void;
+  onAdd: (run: Run) => Promise<void>;
 }) {
   const [input, setInput] = useState(path);
   const [listing, setListing] = useState<Listing | null>(null);
@@ -57,7 +57,7 @@ export function RunPicker({path, onClose, onAdd}: {
       const runs = await get<Run[]>("/api/runs", {root: listing.path}, controller.signal);
       if (controller.signal.aborted) return;
       if (!runs[0]) throw new Error("No run logs in this directory. Select a run directory.");
-      onAdd(runs[0]);
+      await onAdd(runs[0]);
     } catch (error) {
       if (!controller.signal.aborted) setError(String(error));
     } finally {

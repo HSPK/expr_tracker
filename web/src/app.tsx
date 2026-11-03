@@ -5,7 +5,7 @@ import type {WorkspaceRun} from "./metric-chart";
 import {CurveGroups} from "./curve-groups";
 import {sourceKey, type RunMetadata} from "./curve-data";
 import {runColor, ThemeToggle, useTheme} from "./theme";
-import {loadWorkspace, saveWorkspace} from "./workspace-storage";
+import {useWorkspace} from "./workspace";
 import {RunPicker} from "./run-picker";
 import {Inspector, type StepRange} from "./inspector";
 import {Button} from "@/components/ui/button";
@@ -19,9 +19,7 @@ const palette = ["#8b9eff", "#4dd9b0", "#f5b76b", "#d994ef", "#fa8799", "#81c9ef
 const range: StepRange = {from: "", to: ""};
 export function App({onLogout}: {onLogout: () => void}) {
   const {theme} = useTheme();
-  const [saved] = useState(loadWorkspace);
-  const [runs, setRuns] = useState<WorkspaceRun[]>(saved.runs);
-  const [selected, setSelected] = useState<string[]>(saved.selected);
+  const {workspace, saving, update, error: workspaceError, reload: reloadWorkspace} = useWorkspace();
   const [runSearch, setRunSearch] = useState("");
   const [metricSearch, setMetricSearch] = useState("");
   const [axis, setAxis] = useState<"step" | "time">("step");
@@ -33,30 +31,28 @@ export function App({onLogout}: {onLogout: () => void}) {
   const [details, setDetails] = useState<Record<string, RunMetadata>>({});
   const [generation, setGeneration] = useState(0);
   const [error, setError] = useState("");
-  const [storageError, setStorageError] = useState(false);
-  const [serverRoot, setServerRoot] = useState<string>();
-  const [picker, setPicker] = useState(false);
+  const [bookmarkedRoot, setBookmarkedRoot] = useState<string>();
+  const [picker, setPicker] = useState<string | null>(null);
   const [inspect, setInspect] = useState<string | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
   const busy = useRef(false);
   const searchInput = useRef<HTMLInputElement>(null);
+  const runs = useMemo<WorkspaceRun[]>(() => (workspace?.runs ?? []).map(run => {
+    const latest = details[sourceKey(run)]?.run;
+    return latest ? {...run, name: latest.name, project: latest.project, files: latest.files} : run;
+  }), [workspace, details]);
+  const selected = workspace?.selected ?? [];
+  const serverRoot = bookmarkedRoot ?? workspace?.root ?? undefined;
   const active = useMemo(() => selected.map(id => runs.find(run => run.id === id)!).filter(Boolean), [runs, selected]);
   const activeQueryKey = JSON.stringify(active.map(run => [run.id, run.root, run.source]));
 
   useEffect(() => {
-    setStorageError(!saveWorkspace(runs, selected));
-  }, [runs, selected]);
-
-  useEffect(() => {
     const controller = new AbortController();
     async function start() {
-      const initial = await get<{path: string}>("/api/root", {}, controller.signal);
-      if (controller.signal.aborted) return;
-      setServerRoot(initial.path);
       const wanted = new URLSearchParams(location.search).get("root");
       if (wanted !== null) {
         const chosen = await get<{path: string}>("/api/root", {root: wanted}, controller.signal);
-        if (!controller.signal.aborted) setServerRoot(chosen.path);
+        if (!controller.signal.aborted) setBookmarkedRoot(chosen.path);
       }
     }
     void start().catch(error => {if (!controller.signal.aborted) setError(String(error));});
@@ -76,12 +72,6 @@ export function App({onLogout}: {onLogout: () => void}) {
           const metadata = {run: value.run, metrics: value.metrics, rows: value.rows, warnings: value.warnings};
           const key = sourceKey(run);
           return JSON.stringify(previous[key]) === JSON.stringify(metadata) ? previous : {...previous, [key]: metadata};
-        });
-        if (!controller.signal.aborted) setRuns(previous => {
-          const needsUpdate = previous.some(item => item.id === run.id &&
-            (item.name !== value.run.name || item.project !== value.run.project));
-          return needsUpdate ? previous.map(item => item.id === run.id
-            ? {...item, name: value.run.name, project: value.run.project} : item) : previous;
         });
       }));
     }
@@ -111,27 +101,31 @@ export function App({onLogout}: {onLogout: () => void}) {
     return () => clearInterval(timer);
   }, [live]);
 
-  function addRun(run: Run) {
+  async function addRun(run: Run) {
     const existing = runs.find(item => item.id === run.id);
     if (!existing && runs.length >= 6) {setError("Compare at most six runs. Remove a run to add another."); return;}
-    if (!existing) {
-      const file = run.files.find(file => file.name === "metrics.jsonl") ??
-        run.files.find(file => file.kind === "metrics" && file.stream?.startsWith("trainer")) ??
-        run.files.find(file => file.kind === "metrics") ?? run.files[0];
-      setRuns(previous => [...previous, {...run, source: file.name, color: palette.find(color => !previous.some(run => run.color === color))!}]);
-    }
-    setSelected(previous => previous.includes(run.id) ? previous : [...previous, run.id]);
-    setServerRoot(run.root);
+    const file = run.files.find(file => file.name === "metrics.jsonl") ??
+      run.files.find(file => file.kind === "metrics" && file.stream?.startsWith("trainer")) ??
+      run.files.find(file => file.kind === "metrics") ?? run.files[0];
+    const saved = await update(previous => ({
+      ...previous, root: run.root,
+      runs: existing ? previous.runs : [...previous.runs, {...run, source: file.name,
+        color: palette.find(color => !previous.runs.some(run => run.color === color))!}],
+      selected: previous.selected.includes(run.id) ? previous.selected : [...previous.selected, run.id],
+    }));
+    if (!saved) throw new Error("Unable to save shared runs. Check the connection and try again.");
+    setBookmarkedRoot(undefined);
     const url = new URL(location.href);
-    url.searchParams.set("root", run.root);
+    url.searchParams.delete("root");
     history.replaceState(null, "", url);
     setRunSearch("");
     setError("");
-    setPicker(false);
+    setPicker(null);
   }
 
   function toggleRun(id: string, checked: boolean) {
-    setSelected(previous => checked ? [...previous, id] : previous.filter(value => value !== id));
+    void update(previous => ({...previous, selected: checked
+      ? [...new Set([...previous.selected, id])] : previous.selected.filter(value => value !== id)}));
     setFocused(null);
   }
 
@@ -162,7 +156,7 @@ export function App({onLogout}: {onLogout: () => void}) {
           <h2 className="text-sm font-semibold">Runs</h2>
           <Button variant="ghost" size="icon" className="ml-auto mr-2 lg:hidden" aria-label="Run and metric controls"
             aria-expanded={controlsOpen} onClick={() => setControlsOpen(value => !value)}><SlidersHorizontal /></Button>
-          <Button size="sm" variant="outline" aria-label="Add run directory" disabled={!serverRoot || runs.length >= 6} onClick={() => setPicker(true)}><Plus />Add run</Button>
+          <Button size="sm" variant="outline" aria-label="Add run directory" disabled={!workspace || saving || !serverRoot || runs.length >= 6} onClick={() => setPicker(serverRoot!)}><Plus />Add run</Button>
         </div>
         <div className={controlsOpen ? "" : "hidden lg:block"}>
         <div className="relative mb-2">
@@ -175,12 +169,12 @@ export function App({onLogout}: {onLogout: () => void}) {
             const detail = details[sourceKey(run)];
             const files = detail?.run.files ?? run.files;
             return <div key={run.id} className={`run flex min-w-0 items-center gap-1 rounded-md border px-1.5 py-1 ${checked ? "border-primary/20 bg-primary/5" : "border-transparent"}`}>
-                <Checkbox id={`run-${run.id}`} aria-label={run.name} checked={checked} onCheckedChange={value => toggleRun(run.id, value === true)}
+                <Checkbox id={`run-${run.id}`} aria-label={run.name} checked={checked} disabled={saving} onCheckedChange={value => toggleRun(run.id, value === true)}
                   style={{borderColor: runColor(run.color, theme), backgroundColor: checked ? runColor(run.color, theme) : undefined}} />
                 <label htmlFor={`run-${run.id}`} className="min-w-0 flex-1 cursor-pointer truncate text-xs leading-5 font-medium"
                   title={`${run.name}\n${run.root}\n${detail ? `${detail.rows} steps\n` : ""}Last write: ${new Date((detail?.run.modified ?? run.modified) * 1000).toLocaleString()}`}>{run.name}</label>
-                <Select value={run.source} onValueChange={source => {
-                  setRuns(previous => previous.map(item => item.id === run.id ? {...item, source, files} : item));
+                <Select value={run.source} disabled={saving} onValueChange={source => {
+                  void update(previous => ({...previous, runs: previous.runs.map(item => item.id === run.id ? {...item, source, files} : item)}));
                   setFocused(null);
                 }}>
                   <SelectTrigger aria-label={`Source for ${run.name}`} title={run.source} size="sm"
@@ -189,9 +183,10 @@ export function App({onLogout}: {onLogout: () => void}) {
                     <SelectItem key={file.name} value={file.name}>{file.stream ?? "default"} · rank {file.rank}</SelectItem>)}</SelectContent>
                 </Select>
                 <Button variant="ghost" size="icon-xs" aria-label={`Details for ${run.name}`} onClick={() => setInspect(run.id)}><Info /></Button>
-                <Button variant="ghost" size="icon-xs" aria-label={`Remove ${run.name}`} onClick={() => {
-                  setRuns(previous => previous.filter(item => item.id !== run.id));
-                  toggleRun(run.id, false);
+                <Button variant="ghost" size="icon-xs" aria-label={`Remove ${run.name}`} disabled={saving} onClick={() => {
+                  void update(previous => ({...previous, runs: previous.runs.filter(item => item.id !== run.id),
+                    selected: previous.selected.filter(id => id !== run.id)}));
+                  setFocused(null);
                 }}><X /></Button>
             </div>;
           })}
@@ -218,19 +213,22 @@ export function App({onLogout}: {onLogout: () => void}) {
         </div>
         </div>
         {error && <div id="error" role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
-        {storageError && <p role="status" className="mb-3 text-sm text-destructive">Unable to save runs in this browser. They may be lost on reload.</p>}
+        {workspaceError && <div role="alert" className="mb-3 text-sm text-destructive">
+          Unable to sync shared runs: {workspaceError} <Button variant="outline" size="sm" onClick={reloadWorkspace}>Retry workspace sync</Button>
+        </div>}
+        {!workspace && !workspaceError && <p role="status" className="mb-3 text-sm text-muted-foreground">Loading shared runs...</p>}
         {warnings.length > 0 && <p role="status" className="mb-4 text-xs text-amber-400">{warnings.join(" ")}</p>}
         {!active.length ? <div id="empty" className="grid min-h-80 place-content-center gap-4 text-center">
           <Activity className="mx-auto size-10 text-muted-foreground/40" />
           <h2 className="text-lg text-muted-foreground">No run selected</h2>
-          {!runs.length && <Button variant="outline" disabled={!serverRoot} onClick={() => setPicker(true)}><Plus />Add your first run</Button>}
+          {!runs.length && <Button variant="outline" disabled={!workspace || saving || !serverRoot} onClick={() => setPicker(serverRoot!)}><Plus />Add your first run</Button>}
         </div> : !available.length && loading ? <div className="grid min-h-60 place-content-center"><Loader2 aria-label="Loading curves" className="size-6 animate-spin text-muted-foreground" /></div>
           : !available.length ? <p className="py-20 text-center text-muted-foreground">No metric data in the selected sources</p>
           : <CurveGroups available={available} search={metricSearch} runs={active} details={details} axis={axis} range={range}
             generation={generation} focused={focused} onFocus={setFocused} columns={columns} />}
       </main>
     </div>
-    {picker && serverRoot && <RunPicker path={serverRoot} onClose={() => setPicker(false)} onAdd={addRun} />}
+    {picker && <RunPicker path={picker} onClose={() => setPicker(null)} onAdd={addRun} />}
     {inspector && <Inspector key={`${inspector.id}/${inspector.source}`} run={inspector} range={range} onClose={() => setInspect(null)} />}
   </div>;
 }

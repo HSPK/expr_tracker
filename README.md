@@ -50,7 +50,7 @@ and view config, summary, and spans across rotation segments.
 Enter the random key printed at startup in the viewer's login form. The default listener is
 `0.0.0.0`; use a trusted network or HTTPS/SSH for remote access.
 Use **Add run** to select each run's directory on the server.
-Added runs are remembered locally across reloads; subdirectories are not scanned for runs.
+Added runs are saved on the server and shared across browsers; subdirectories are not scanned for runs.
 See the [viewer guide](docs/guide/web-viewer.md) and
 [native build instructions](docs/native-development.md).
 
