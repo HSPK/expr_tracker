@@ -1,3 +1,10 @@
+export function formatElapsed(seconds: number): string {
+  const magnitude = Math.abs(seconds);
+  const [unit, divisor] = magnitude >= 86400 ? ["d", 86400] : magnitude >= 3600 ? ["h", 3600]
+    : magnitude >= 60 ? ["min", 60] : ["s", 1];
+  return `${Number((seconds / divisor).toPrecision(4))} ${unit}`;
+}
+
 export function numericRange(min: number | null, max: number | null): [number, number] {
   if (min === null || max === null || !Number.isFinite(min) || !Number.isFinite(max) || min > max) return [0, 1];
   const magnitude = Math.max(Math.abs(min), Math.abs(max));
@@ -30,4 +37,11 @@ export function numericTicks(min: number, max: number, increment: number): numbe
     if (value >= min && value <= max && value !== ticks.at(-1)) ticks.push(value);
   }
   return ticks;
+}
+
+export function endpointTicks(ticks: number[], first: number, last: number, min: number, max: number, gap: number): number[] {
+  const endpoints = [...new Set([first, last])].filter(value => Number.isFinite(value) && value >= min && value <= max);
+  const spacing = Number.isFinite(gap) && gap > 0 ? gap : 0;
+  return [...new Set([...ticks.filter(value => value >= min && value <= max &&
+    endpoints.every(endpoint => Math.abs(value - endpoint) >= spacing)), ...endpoints])].sort((a, b) => a - b);
 }

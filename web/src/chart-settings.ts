@@ -1,4 +1,5 @@
 import {numericRange} from "./chart-ticks";
+import {aggregationError, type SourceAggregation} from "./source-aggregation";
 
 export interface ChartSettings {
   smoothing: number;
@@ -7,6 +8,7 @@ export interface ChartSettings {
   max: number | null;
   points: "auto" | "show" | "hide";
   height: number;
+  aggregation?: SourceAggregation;
 }
 
 export interface CurveTransform {
@@ -20,6 +22,10 @@ export const defaultChartSettings: ChartSettings = {
 const storageKey = "et-chart-settings-v1";
 
 export function settingsError(settings: ChartSettings): string {
+  if (settings.aggregation !== undefined) {
+    const problem = aggregationError(settings.aggregation);
+    if (problem) return problem;
+  }
   if (!Number.isFinite(settings.smoothing) || settings.smoothing < 0 || settings.smoothing > 0.99) return "EMA smoothing must be between 0 and 0.99.";
   if (!["linear", "log"].includes(settings.scale) || !["auto", "show", "hide"].includes(settings.points)) return "Invalid chart setting.";
   if (!Number.isInteger(settings.height) || settings.height < 160 || settings.height > 640) return "Height must be between 160 and 640 px.";
@@ -38,10 +44,12 @@ function storedSettings(): Record<string, ChartSettings> {
 
 export function loadChartSettings(metric: string): ChartSettings {
   try {
-    const saved = storedSettings()[metric];
+    const stored = storedSettings()[metric];
+    const saved = stored?.aggregation && "metrics" in stored.aggregation
+      ? {...stored, aggregation: undefined} : stored;
     if (saved && !settingsError(saved)) {
-      const {smoothing, scale, min, max, points, height} = saved;
-      return {smoothing, scale, min, max, points, height};
+      const {smoothing, scale, min, max, points, height, aggregation} = saved;
+      return {smoothing, scale, min, max, points, height, ...(aggregation ? {aggregation} : {})};
     }
   } catch { /* Corrupt or unavailable storage uses defaults. */ }
   return {...defaultChartSettings};
@@ -52,8 +60,8 @@ export function saveChartSettings(metric: string, settings: ChartSettings): bool
   try {
     let metrics: Record<string, ChartSettings> = {};
     try {metrics = storedSettings();} catch { /* Replace corrupt settings. */ }
-    const {smoothing, scale, min, max, points, height} = settings;
-    localStorage.setItem(storageKey, JSON.stringify({version: 1, metrics: {...metrics, [metric]: {smoothing, scale, min, max, points, height}}}));
+    const {smoothing, scale, min, max, points, height, aggregation} = settings;
+    localStorage.setItem(storageKey, JSON.stringify({version: 1, metrics: {...metrics, [metric]: {smoothing, scale, min, max, points, height, aggregation}}}));
     return true;
   } catch {
     return false;

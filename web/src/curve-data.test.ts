@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from "vitest";
-import {batches, historyRequest, metricGroups} from "./curve-data";
+import {historyRequest, metricGroups} from "./curve-data";
 import {CurveLoadError, curveErrorMessage, readCurveStream, retryCurveRead, type StreamFrame} from "./curve-stream";
 import type {WorkspaceRun} from "./metric-chart";
 
@@ -8,10 +8,9 @@ const run: WorkspaceRun = {id: "run", name: "run", root: "/runs/run", project: "
 const detail = {run, rows: 6000, metrics: ["loss"], warnings: []};
 
 describe("streamed curve data", () => {
-  it("groups all metrics and requests six charts per page", () => {
+  it("groups and searches metrics by namespace", () => {
     expect([...metricGroups(["eval/loss", "loss", "train/loss", "train/optimizer/lr"], "TRAIN LR")])
       .toEqual([["train", ["train/optimizer/lr"]]]);
-    expect(batches(Array.from({length: 120}, (_, i) => `m${i}`)).map(batch => batch.length)).toEqual(Array(20).fill(6));
   });
 
   it("requests at least 5000 points and separates changed sources and ranges", () => {
@@ -19,6 +18,12 @@ describe("streamed curve data", () => {
     expect(request.params.max_points).toBe(10_000);
     expect(historyRequest(run, {...detail, rows: 6001}, ["loss"], "step", {from: "", to: ""}, 0).key).not.toBe(request.key);
     expect(historyRequest(run, detail, ["loss"], "time", {from: "1", to: "5001"}, 0).key).not.toBe(request.key);
+    const reduced = historyRequest(run, detail, ["loss"], "relative", {from: "", to: ""}, 0,
+      {files: ["metrics.rollout-0.jsonl", "metrics.rollout-1.jsonl"], mode: "sum"});
+    expect(reduced.params.file).toBeUndefined();
+    expect(JSON.parse(reduced.params.files!)).toEqual(["metrics.rollout-0.jsonl", "metrics.rollout-1.jsonl"]);
+    expect(reduced.params.aggregation).toBe("sum");
+    expect(reduced.key).not.toBe(request.key);
   });
 
   it("delivers points before the response ends, across split UTF-8 and JSON boundaries", async () => {

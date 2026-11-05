@@ -51,7 +51,8 @@ function schedule(ids: Iterable<number>) {
         x, series, counts: series.map(([xs]) => xs.length),
         yBounds: [min, max],
         pending: selected.some(source => source && ["queued", "running"].includes(source.status)),
-        nonfinite: histories.reduce((sum, history) => sum + (history.series.find(series => series.metric === subscription.metric)?.nonfinite ?? 0), 0),
+        nonfinite: histories.reduce((sum, history) => sum + history.series.filter(series => series.metric === subscription.metric)
+          .reduce((count, series) => count + series.nonfinite, 0), 0),
         warnings: [...new Set(histories.flatMap(history => history.warnings)),
           ...(excluded ? [`${excluded} non-positive or unrepresentable values omitted from this view.`] : [])],
         error: [...new Set(selected.map(source => source?.error).filter(Boolean))].join(" "),
@@ -171,7 +172,7 @@ self.onmessage = event => {
     pump();
   } else if (message.type === "configure") {
     const subscription = subscriptions.get(message.id);
-    if (subscription && (subscription.transform.smoothing !== message.transform.smoothing || subscription.transform.log !== message.transform.log)) {
+    if (subscription && JSON.stringify(subscription.transform) !== JSON.stringify(message.transform)) {
       subscription.transform = message.transform;
       schedule([message.id]);
     }

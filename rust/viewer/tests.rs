@@ -295,6 +295,8 @@ fn downsampling_is_bounded_and_preserves_spikes_and_nonfinite_gaps() {
         root: None,
         run: String::new(),
         file: None,
+        files: None,
+        aggregation: None,
         metrics: "[\"v\"]".into(),
         axis: None,
         max_points: Some(64),

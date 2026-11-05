@@ -100,10 +100,11 @@ mod index;
 use index::*;
 mod directories;
 use directories::RootQuery;
-mod stream;
+mod aggregate;
 mod auth;
 mod auth_store;
 mod identity;
+mod stream;
 mod workspace;
 
 fn log_file(name: &str) -> Option<LogFile> {
@@ -153,7 +154,8 @@ impl Viewer {
             let name = entry.file_name();
             let text = name.to_string_lossy();
             if kind.is_file() {
-                if text == "config.json" || (text.starts_with("config.") && text.ends_with(".json")) {
+                if text == "config.json" || (text.starts_with("config.") && text.ends_with(".json"))
+                {
                     configs.push(entry.path());
                 }
                 if let Some(file) = log_file(&text) {
@@ -183,7 +185,8 @@ impl Viewer {
                 .unwrap_or(directory.as_os_str())
                 .to_string_lossy()
                 .into_owned();
-            if let Some((configured_name, configured_project)) = identity::read(self, &mut configs) {
+            if let Some((configured_name, configured_project)) = identity::read(self, &mut configs)
+            {
                 name = configured_name;
                 if let Some(configured_project) = configured_project {
                     project = configured_project;
@@ -298,6 +301,8 @@ struct Selection {
 struct HistoryQuery {
     run: String,
     file: Option<String>,
+    files: Option<String>,
+    aggregation: Option<String>,
     metrics: String,
     axis: Option<String>,
     max_points: Option<usize>,
@@ -440,6 +445,17 @@ impl Bucket {
     }
 }
 
+fn time_origin(log: &CachedLog, axis: &str) -> Result<f64> {
+    if axis != "relative" {
+        return Ok(0.0);
+    }
+    // Use the entire source, not a metric, query window, or downsampled subset.
+    let first: Option<f64> = log
+        .db
+        .query_row("SELECT min(time) FROM records", [], |row| row.get(0))?;
+    Ok(first.unwrap_or(0.0))
+}
+
 fn chart(log: &CachedLog, query: &HistoryQuery) -> Result<Value> {
     let metrics: Vec<String> = serde_json::from_str(&query.metrics)?;
     if metrics.len() > 12 || metrics.iter().any(|metric| metric.len() > 4096) {
@@ -450,7 +466,7 @@ fn chart(log: &CachedLog, query: &HistoryQuery) -> Result<Value> {
         return Err(invalid("max_points must be between 64 and 10000"));
     }
     let axis = query.axis.as_deref().unwrap_or("step");
-    if !["step", "time"].contains(&axis) {
+    if !["step", "time", "relative"].contains(&axis) {
         return Err(invalid("Unknown chart axis"));
     }
     let low = bound(query.from_step.as_deref())?;
@@ -472,7 +488,8 @@ fn chart(log: &CachedLog, query: &HistoryQuery) -> Result<Value> {
             |row| row.get(0),
         )?
     };
-    let sql = if axis == "time" {
+    let origin = time_origin(log, axis)?;
+    let sql = if axis != "step" {
         "SELECT data FROM records WHERE sort>=?1 AND sort<?2 ORDER BY time,sort"
     } else {
         "SELECT data FROM records WHERE sort>=?1 AND sort<?2 ORDER BY sort"
@@ -500,7 +517,7 @@ fn chart(log: &CachedLog, query: &HistoryQuery) -> Result<Value> {
         }
         let field = if axis == "step" { "_step" } else { "_time" };
         let x = value.get(field).and_then(finite_number);
-        let exact_axis = axis == "time"
+        let exact_axis = axis != "step"
             || value.get(field).is_some_and(Value::is_boolean)
             || value
                 .get(field)
@@ -521,7 +538,11 @@ fn chart(log: &CachedLog, query: &HistoryQuery) -> Result<Value> {
                     number
                 })
                 .collect();
-            bucket.push(Point { at, x, ys });
+            bucket.push(Point {
+                at,
+                x: x - origin,
+                ys,
+            });
         } else {
             bad_axis += 1;
         }
@@ -547,6 +568,10 @@ async fn history(
     blocking(move || {
         let root = viewer.resolve_root(query.root.as_deref())?;
         let run = viewer.run(&root, &query.run)?;
+        if query.files.is_some() || query.aggregation.is_some() {
+            let log = aggregate::sources(&viewer, &run, &query, || false)?;
+            return chart(&log, &query);
+        }
         let (path, spans) = viewer.file(&run, query.file.as_deref())?;
         if spans {
             return Err(invalid("Charts require a metric source"));
@@ -637,7 +662,9 @@ async fn boundary(
     }
     if let Some(origin) = request.headers().get(header::ORIGIN) {
         if !origin.to_str().ok().is_some_and(|origin| {
-            host.is_some_and(|host| origin == format!("http://{host}") || origin == format!("https://{host}"))
+            host.is_some_and(|host| {
+                origin == format!("http://{host}") || origin == format!("https://{host}")
+            })
         }) {
             return Error(
                 StatusCode::FORBIDDEN,
@@ -647,19 +674,27 @@ async fn boundary(
         }
     }
     let public = !request.uri().path().starts_with("/api/") || request.uri().path() == "/api/login";
-    let supplied = request.headers().get(header::AUTHORIZATION).map_or(&b""[..], |value| value.as_bytes());
-    let authenticated = auth::matches(supplied, viewer.authorization.as_bytes()) || auth::has_session(&viewer, request.headers());
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .map_or(&b""[..], |value| value.as_bytes());
+    let authenticated = auth::matches(supplied, viewer.authorization.as_bytes())
+        || auth::has_session(&viewer, request.headers());
     let mut response = if public || authenticated {
         next.run(request).await
     } else {
         (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "Sign in with your access key"})),
-        ).into_response()
+        )
+            .into_response()
     };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -670,12 +705,19 @@ async fn boundary(
 
 fn router(viewer: Arc<Viewer>, ui: PathBuf) -> Router {
     Router::new()
-        .route("/api/login", axum::routing::post(auth::login).layer(axum::extract::DefaultBodyLimit::max(1024)))
+        .route(
+            "/api/login",
+            axum::routing::post(auth::login).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .route("/api/session", axum::routing::get(auth::session))
         .route("/api/logout", axum::routing::post(auth::logout))
         .route("/api/root", axum::routing::get(directories::location))
-        .route("/api/workspace", axum::routing::get(workspace::load).put(workspace::save)
-            .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)))
+        .route(
+            "/api/workspace",
+            axum::routing::get(workspace::load)
+                .put(workspace::save)
+                .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
+        )
         .route("/api/directories", axum::routing::get(directories::browse))
         .route("/api/runs", axum::routing::get(runs))
         .route("/api/run", axum::routing::get(details))
@@ -689,7 +731,15 @@ fn router(viewer: Arc<Viewer>, ui: PathBuf) -> Router {
 
 #[pyfunction]
 #[pyo3(signature = (root, ui, host="0.0.0.0", port=9110, auth_file=None, initial_key=None))]
-fn serve(py: Python<'_>, root: PathBuf, ui: PathBuf, host: &str, port: u16, auth_file: Option<PathBuf>, initial_key: Option<String>) -> PyResult<()> {
+fn serve(
+    py: Python<'_>,
+    root: PathBuf,
+    ui: PathBuf,
+    host: &str,
+    port: u16,
+    auth_file: Option<PathBuf>,
+    initial_key: Option<String>,
+) -> PyResult<()> {
     let ip: IpAddr = host
         .parse()
         .map_err(|_| PyValueError::new_err("host must be an IP address"))?;
@@ -705,14 +755,20 @@ fn serve(py: Python<'_>, root: PathBuf, ui: PathBuf, host: &str, port: u16, auth
     let address = SocketAddr::new(ip, port);
     let candidate = match initial_key {
         Some(key) => key,
-        None => py.import("secrets")?.call_method1("token_urlsafe", (32,))?.extract()?,
+        None => py
+            .import("secrets")?
+            .call_method1("token_urlsafe", (32,))?
+            .extract()?,
     };
     let auth = auth_store::AuthStore::open(auth_file, candidate)
         .map_err(|error| PyOSError::new_err(error.to_string()))?;
     let key = auth.key();
     let viewer = Arc::new(Viewer {
         root,
-        authorization: format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("et:{key}"))),
+        authorization: format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("et:{key}"))
+        ),
         cookie_name: format!("et_session_{port}"),
         auth,
         identities: Mutex::new(HashMap::new()),

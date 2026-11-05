@@ -1,3 +1,5 @@
+export type ChartAxis = "step" | "time" | "relative";
+
 export interface LogFile {
   name: string;
   kind: "metrics" | "spans";
@@ -87,7 +89,7 @@ export function nearestIndex(values: ArrayLike<number>, target: number): number 
     if (values[middle] < target) low = middle + 1;
     else high = middle;
   }
-  return low > 0 && Math.abs(values[low - 1] - target) <= Math.abs(values[low] - target) ? low - 1 : low;
+  return low > 0 && target - values[low - 1] <= values[low] - target ? low - 1 : low;
 }
 
 export function align(histories: History[], metric: string): {x: number[]; ys: (number | undefined)[][]} {

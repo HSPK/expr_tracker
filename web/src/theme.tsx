@@ -35,6 +35,7 @@ export function runColor(color: string, theme: Theme) {
   const light: Record<string, string> = {
     "#8b9eff": "#4f46e5", "#4dd9b0": "#047857", "#f5b76b": "#c2410c",
     "#d994ef": "#9333ea", "#fa8799": "#be123c", "#81c9ef": "#0369a1",
+    "#e5c76b": "#a16207", "#b4d987": "#4d7c0f",
   };
   return light[color] ?? color;
 }

@@ -1,18 +1,22 @@
 import {useState} from "react";
-import {Download, Loader2, RotateCcw} from "lucide-react";
+import {ChevronLeft, ChevronRight, Download, Loader2, RotateCcw} from "lucide-react";
 import {defaultChartSettings, settingsError, type ChartSettings} from "./chart-settings";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle} from "@/components/ui/dialog";
 import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from "@/components/ui/select";
+import {Checkbox} from "@/components/ui/checkbox";
+import {aggregationLabels, aggregationModes, isAggregationMode, selectedSources, selectionError, sourceLabel} from "./source-aggregation";
+import {Tabs, TabsContent, TabsList, TabsTrigger} from "@/components/ui/tabs";
 
 function draftOf(settings: ChartSettings) {
   return {...settings, smoothing: String(settings.smoothing), min: settings.min === null ? "" : String(settings.min),
     max: settings.max === null ? "" : String(settings.max), height: String(settings.height)};
 }
 
-export function ChartSettingsDialog({metric, settings, onApply, onClose, onExport, canExport}: {
+export function ChartSettingsDialog({metric, sources, settings, onApply, onClose, onExport, canExport}: {
   metric: string;
+  sources: string[];
   settings: ChartSettings;
   onApply: (settings: ChartSettings) => boolean;
   onClose: () => void;
@@ -22,10 +26,19 @@ export function ChartSettingsDialog({metric, settings, onApply, onClose, onExpor
   const [draft, setDraft] = useState(() => draftOf(settings));
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState("");
+  const matches = draft.aggregation ? selectedSources(sources, draft.aggregation) : [];
+  const matching = new Set(matches);
+  const automatic = Boolean(draft.aggregation?.pattern.trim());
+  const candidates = automatic ? matches : sources.filter(name => name.toLowerCase().includes(sourceFilter.toLowerCase()));
+  const [sourcePage, setSourcePage] = useState(0);
+  const pages = Math.max(1, Math.ceil(candidates.length / 8));
+  const page = Math.min(sourcePage, pages - 1);
+  const [panel, setPanel] = useState("sources");
   function apply() {
     const next: ChartSettings = {...draft, smoothing: Number(draft.smoothing), height: Number(draft.height),
       min: draft.min.trim() ? Number(draft.min) : null, max: draft.max.trim() ? Number(draft.max) : null};
-    const problem = settingsError(next);
+    const problem = settingsError(next) || (next.aggregation ? selectionError(matches) : "");
     if (problem) {setError(problem); return;}
     if (!onApply(next)) {setError("Applied for this page, but browser storage is unavailable."); return;}
     onClose();
@@ -36,10 +49,62 @@ export function ChartSettingsDialog({metric, settings, onApply, onClose, onExpor
     try {await onExport();} catch (error) {setError(String(error));}
     finally {setExporting(false);}
   }
-  return <Dialog open onOpenChange={open => {if (!open) onClose();}}>
-    <DialogContent className="sm:max-w-sm">
-      <DialogHeader><DialogTitle>Chart settings</DialogTitle><DialogDescription className="break-all font-mono text-xs">{metric}</DialogDescription></DialogHeader>
-      <form onSubmit={event => {event.preventDefault(); apply();}} className="space-y-4">
+  const sourceControls = <fieldset className={`min-w-0 space-y-2.5 ${draft.aggregation ? "" : "border-b pb-4"}`}>
+          <legend className="mb-2 text-xs font-medium">Sources</legend>
+          <Select value={draft.aggregation?.mode ?? "single"} onValueChange={value => {
+            if (value === "single") {
+              setDraft({...draft, aggregation: undefined}); setPanel("sources"); setSourcePage(0); setSourceFilter("");
+            }
+            else if (isAggregationMode(value)) {
+              setDraft({...draft, aggregation: {...draft.aggregation ?? {sources: [], pattern: ""}, mode: value}});
+              setPanel("sources");
+            }
+          }}>
+            <SelectTrigger aria-label="Source mode" className="w-full min-w-0"><SelectValue /></SelectTrigger>
+            <SelectContent position="popper">
+              <SelectItem value="single">Selected source</SelectItem>
+              {aggregationModes.map(mode => <SelectItem key={mode} value={mode}>{aggregationLabels[mode]}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          {draft.aggregation && <>
+            <label className="block space-y-1.5 text-xs font-medium">Source pattern
+              <Input aria-label="Source pattern" placeholder="e.g. rollout-* or trainer-*"
+                value={draft.aggregation.pattern} onChange={event => {
+                  if (draft.aggregation) setDraft({...draft, aggregation: {...draft.aggregation, pattern: event.target.value}});
+                  setSourcePage(0);
+                }} />
+            </label>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              Combine this metric across sources within each run. Use * or ? to match source names, or choose below.
+              Align by step, ignoring missing values. No interpolation or zero fill.
+            </p>
+            {!automatic && <Input aria-label="Filter available sources" placeholder="Filter source names" value={sourceFilter}
+              onChange={event => {setSourceFilter(event.target.value); setSourcePage(0);}} />}
+            <div className="grid min-w-0 grid-cols-2 gap-0.5 rounded-md border p-1" role="group" aria-label="Sources to combine">
+              {candidates.slice(page * 8, (page + 1) * 8).map(name => <label key={name} className="flex min-w-0 items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/50">
+                <Checkbox aria-label={`Include source ${sourceLabel(name)}`} checked={matching.has(name)} disabled={automatic} onCheckedChange={checked => {
+                  if (!draft.aggregation) return;
+                  const sources = draft.aggregation.sources.filter(source => source !== name);
+                  setDraft({...draft, aggregation: {...draft.aggregation, sources: checked === true ? [...sources, name] : sources}});
+                }} />
+                <span className="truncate font-mono" title={name}>{sourceLabel(name)}</span>
+              </label>)}
+              {!candidates.length && <p className="col-span-2 p-2 text-xs text-muted-foreground">No matching sources</p>}
+            </div>
+            {pages > 1 && <nav aria-label="Source choices pages" className="flex items-center justify-between gap-2">
+              <span className="text-[11px] tabular-nums text-muted-foreground">{page + 1} / {pages}</span>
+              <div className="flex gap-1">
+                <Button type="button" variant="ghost" size="icon-xs" aria-label="Previous source choices" disabled={page === 0}
+                  onClick={() => setSourcePage(page - 1)}><ChevronLeft /></Button>
+                <Button type="button" variant="ghost" size="icon-xs" aria-label="Next source choices" disabled={page + 1 === pages}
+                  onClick={() => setSourcePage(page + 1)}><ChevronRight /></Button>
+              </div>
+            </nav>}
+            <p className="text-[11px] text-muted-foreground">{matches.length} sources {automatic ? "matched" : "selected"} · maximum 128</p>
+          </>}
+        </fieldset>;
+  const appearanceControls = <fieldset className="min-w-0 space-y-4">
+        <legend className="mb-2 text-xs font-medium">Appearance</legend>
         <div className="space-y-2">
           <label htmlFor="chart-ema" className="text-xs font-medium">Smoothing · EMA</label>
           <div className="flex items-center gap-3">
@@ -49,14 +114,14 @@ export function ChartSettingsDialog({metric, settings, onApply, onClose, onExpor
               onChange={event => setDraft({...draft, smoothing: event.target.value})} />
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5"><span className="text-xs font-medium">Y scale</span>
+        <div className="grid min-w-0 grid-cols-2 gap-3">
+          <div className="min-w-0 space-y-1.5"><span className="text-xs font-medium">Y scale</span>
             <Select value={draft.scale} onValueChange={value => setDraft({...draft, scale: value as ChartSettings["scale"]})}>
               <SelectTrigger aria-label="Y scale" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent position="popper"><SelectItem value="linear">Linear</SelectItem><SelectItem value="log">Logarithmic</SelectItem></SelectContent>
             </Select>
           </div>
-          <div className="space-y-1.5"><span className="text-xs font-medium">Data points</span>
+          <div className="min-w-0 space-y-1.5"><span className="text-xs font-medium">Data points</span>
             <Select value={draft.points} onValueChange={value => setDraft({...draft, points: value as ChartSettings["points"]})}>
               <SelectTrigger aria-label="Data points" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent position="popper"><SelectItem value="auto">Auto</SelectItem><SelectItem value="show">Show</SelectItem><SelectItem value="hide">Hide</SelectItem></SelectContent>
@@ -69,14 +134,31 @@ export function ChartSettingsDialog({metric, settings, onApply, onClose, onExpor
           <label className="space-y-1.5 text-xs font-medium">Height (px)<Input aria-label="Chart height" type="number" min="160" max="640"
             value={draft.height} onChange={event => setDraft({...draft, height: event.target.value})} /></label>
         </div>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </fieldset>;
+  return <Dialog open onOpenChange={open => {if (!open) onClose();}}>
+    <DialogContent className={`min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-md ${draft.aggregation ? "md:max-w-[min(48rem,calc(100vw-2rem))]" : ""}`}>
+      <DialogHeader className="min-w-0"><DialogTitle>Chart settings</DialogTitle>
+        <DialogDescription className="truncate font-mono text-xs" title={metric}>{metric}</DialogDescription></DialogHeader>
+      <form onSubmit={event => {event.preventDefault(); apply();}} className="min-w-0 space-y-4">
+        {draft.aggregation ? <Tabs value={panel} onValueChange={setPanel} className="min-w-0 gap-4">
+          <TabsList aria-label="Chart settings panels" className="w-full md:hidden">
+            <TabsTrigger value="sources">Sources</TabsTrigger><TabsTrigger value="appearance">Appearance</TabsTrigger>
+          </TabsList>
+          <div className="grid min-w-0 gap-6 md:grid-cols-2">
+            <TabsContent forceMount value="sources" className="min-w-0 data-[state=inactive]:hidden md:data-[state=inactive]:block">{sourceControls}</TabsContent>
+            <TabsContent forceMount value="appearance" className="min-w-0 data-[state=inactive]:hidden md:data-[state=inactive]:block">{appearanceControls}</TabsContent>
+          </div>
+        </Tabs> : <>{sourceControls}{appearanceControls}</>}
+        {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
         <div className="flex items-center justify-between gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={() => {setDraft(draftOf(defaultChartSettings)); setError("");}}><RotateCcw />Reset</Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => {setDraft(draftOf(defaultChartSettings)); setPanel("sources"); setSourcePage(0); setSourceFilter(""); setError("");}}><RotateCcw />Reset</Button>
           <Button type="button" variant="outline" size="sm" title="Export the currently displayed chart" disabled={exporting || !canExport} onClick={() => void download()}>
             {exporting ? <Loader2 className="animate-spin" /> : <Download />}Export PNG
           </Button>
         </div>
-        <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit">Apply settings</Button></DialogFooter>
+        <DialogFooter className="mx-0 mb-0 flex-row justify-end rounded-none bg-transparent px-0 pt-3 pb-0">
+          <Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit">Apply settings</Button>
+        </DialogFooter>
       </form>
     </DialogContent>
   </Dialog>;

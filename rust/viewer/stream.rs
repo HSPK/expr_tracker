@@ -44,7 +44,9 @@ fn query(log: &CachedLog, query: &HistoryQuery, metrics: &[String], sender: &Sen
         sender,
         json!({"type":"start", "metrics":metrics, "total":total, "warnings":log.warnings()}),
     )?;
-    let time = query.axis.as_deref() == Some("time");
+    let axis = query.axis.as_deref().unwrap_or("step");
+    let time = axis != "step";
+    let origin = time_origin(log, axis)?;
     let sql = if time {
         "SELECT data FROM records WHERE sort>=?1 AND sort<?2 ORDER BY time,sort"
     } else {
@@ -88,7 +90,11 @@ fn query(log: &CachedLog, query: &HistoryQuery, metrics: &[String], sender: &Sen
                     number
                 })
                 .collect();
-            let point = Point { at, x, ys };
+            let point = Point {
+                at,
+                x: x - origin,
+                ys,
+            };
             if total <= limit {
                 points.push(point);
             } else {
@@ -138,7 +144,7 @@ pub(super) async fn history(
             "max_points is too small for the selected metric count",
         ));
     }
-    if !["step", "time"].contains(&query_args.axis.as_deref().unwrap_or("step")) {
+    if !["step", "time", "relative"].contains(&query_args.axis.as_deref().unwrap_or("step")) {
         return Err(invalid("Unknown chart axis"));
     }
     let low = bound(query_args.from_step.as_deref())?;
@@ -155,6 +161,10 @@ pub(super) async fn history(
         let result = (|| {
             let root = viewer.resolve_root(query_args.root.as_deref())?;
             let run = viewer.run(&root, &query_args.run)?;
+            if query_args.files.is_some() || query_args.aggregation.is_some() {
+                let log = aggregate::sources(&viewer, &run, &query_args, || sender.is_closed())?;
+                return query(&log, &query_args, &metrics, &sender);
+            }
             let (path, spans) = viewer.file(&run, query_args.file.as_deref())?;
             if spans {
                 return Err(invalid("Charts require a metric source"));

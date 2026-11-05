@@ -46,6 +46,16 @@ it("stores independent per-metric settings and falls back for corrupt storage", 
   expect(saveChartSettings("train/reward", {...defaultChartSettings, min: 0, max: 1})).toBe(true);
   expect(loadChartSettings("train/loss")).toEqual(loss);
   expect(loadChartSettings("other")).toEqual(defaultChartSettings);
+  const combined = {...defaultChartSettings, aggregation: {mode: "sum" as const, sources: ["metrics.rollout-0.jsonl", "metrics.rollout-1.jsonl"], pattern: ""}};
+  expect(saveChartSettings("rollout-0", combined)).toBe(true);
+  expect(loadChartSettings("rollout-0")).toEqual(combined);
+  expect(settingsError({...combined, aggregation: {...combined.aggregation, sources: []}})).toContain("Choose");
+  values.set("et-chart-settings-v1", JSON.stringify({version: 1, metrics: {legacy: {...loss,
+    aggregation: {mode: "sum", metrics: ["rollout-0", "rollout-1"], pattern: "rollout-*"},
+  }}}));
+  expect(loadChartSettings("legacy")).toEqual(loss);
+  values.set("et-chart-settings-v1", JSON.stringify({version: 1, metrics: {broken: {...combined, aggregation: {mode: "unknown"}}}}));
+  expect(loadChartSettings("broken")).toEqual(defaultChartSettings);
   values.set("et-chart-settings-v1", "{broken");
   expect(loadChartSettings("train/loss")).toEqual(defaultChartSettings);
   vi.stubGlobal("localStorage", {getItem: () => {throw new Error("denied");}, setItem: () => {throw new Error("denied");}});

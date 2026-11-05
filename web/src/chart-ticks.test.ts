@@ -1,5 +1,11 @@
 import {expect, it} from "vitest";
-import {numericRange, numericTicks} from "./chart-ticks";
+import {endpointTicks, formatElapsed, numericRange, numericTicks} from "./chart-ticks";
+
+it("formats relative time as durations rather than dates or times of day", () => {
+  expect([0, 0.125, 59, 90, 7200, 172800].map(formatElapsed))
+    .toEqual(["0 s", "0.125 s", "59 s", "1.5 min", "2 h", "2 d"]);
+  expect(formatElapsed(-90)).toBe("-1.5 min");
+});
 
 it("keeps constant and almost-constant series inside a nonzero y range", () => {
   const [low, high] = numericRange(0.9999999403987407, 1.0000000570938445);
@@ -21,4 +27,15 @@ it("bounds tick generation even when the chart supplies a pathological increment
   expect(numericTicks(0.9, 0.9, 0)).toEqual([0.9]);
   expect(numericTicks(-Number.MAX_VALUE, Number.MAX_VALUE, 1)).toEqual([-Number.MAX_VALUE, 0, Number.MAX_VALUE]);
   expect(numericTicks(NaN, 1, 0.1)).toEqual([]);
+});
+
+it("includes exact endpoints and removes nearby regular ticks without duplicates", () => {
+  expect(endpointTicks([0, 10, 20, 30, 40, 50], 3, 47, 3, 47, 8)).toEqual([3, 20, 30, 47]);
+  expect(endpointTicks([0, 50, 100], 0, 100, 0, 100, 20)).toEqual([0, 50, 100]);
+  expect(endpointTicks([0, 5, 10], 5, 5, 0, 10, 3)).toEqual([0, 5, 10]);
+});
+
+it("does not insert data endpoints outside the currently visible range", () => {
+  expect(endpointTicks([20, 40, 60, 80], 0, 100, 20, 80, 10)).toEqual([20, 40, 60, 80]);
+  expect(endpointTicks([0, 20, 40, 60], 0, 100, 0, 60, 10)).toEqual([0, 20, 40, 60]);
 });

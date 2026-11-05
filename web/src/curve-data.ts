@@ -1,7 +1,8 @@
-import type {RunDetails} from "./api";
+import type {ChartAxis, RunDetails} from "./api";
 import type {WorkspaceRun} from "./metric-chart";
 import type {StepRange} from "./inspector";
 import type {CurveTransform} from "./chart-settings";
+import type {AggregationMode} from "./source-aggregation";
 
 export type RunMetadata = Pick<RunDetails, "run" | "metrics" | "rows" | "warnings">;
 export interface CurveSnapshot {
@@ -33,13 +34,11 @@ export function metricGroups(metrics: string[], search: string) {
   return groups;
 }
 
-export function batches(metrics: string[]) {
-  return Array.from({length: Math.ceil(metrics.length / 6)}, (_, index) => metrics.slice(index * 6, (index + 1) * 6));
-}
-
-export function historyRequest(run: WorkspaceRun, detail: RunMetadata, metrics: string[], axis: string, range: StepRange, generation: number) {
+export function historyRequest(run: WorkspaceRun, detail: RunMetadata, metrics: string[], axis: ChartAxis, range: StepRange, generation: number,
+  aggregation?: {files: string[]; mode: Exclude<AggregationMode, "overlay">}) {
   const params = {
-    root: run.root, run: run.id, file: run.source, metrics: JSON.stringify(metrics),
+    root: run.root, run: run.id, file: aggregation ? undefined : run.source, metrics: JSON.stringify(metrics),
+    files: aggregation ? JSON.stringify(aggregation.files) : undefined, aggregation: aggregation?.mode,
     axis, from_step: range.from || undefined, to_step: range.to || undefined, max_points: 10_000,
   };
   return {

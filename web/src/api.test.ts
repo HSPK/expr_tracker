@@ -2,13 +2,17 @@ import {describe, expect, it} from "vitest";
 import {align, apiUrl, display, nearestIndex, type History} from "./api";
 
 describe("viewer data boundary", () => {
-  it("finds the nearest finite sample independently for each run's x positions", () => {
+  it("finds the nearest actual sample independently for each series, breaking ties to the left", () => {
     const values = Float64Array.from([0, 2, 7]);
     expect(nearestIndex(values, -1)).toBe(0);
-    expect(nearestIndex(values, 1.8)).toBe(1);
-    expect(nearestIndex(values, 6.5)).toBe(2);
-    expect(nearestIndex(values, 20)).toBe(2);
+    expect(nearestIndex(values, 0)).toBe(0);
     expect(nearestIndex(values, 1)).toBe(0);
+    expect(nearestIndex(values, 1.8)).toBe(1);
+    expect(nearestIndex(values, 2)).toBe(1);
+    expect(nearestIndex(values, 6.5)).toBe(2);
+    expect(nearestIndex(values, 7)).toBe(2);
+    expect(nearestIndex(values, 20)).toBe(2);
+    expect(nearestIndex(Float64Array.from([0, 2, 2, 7]), 2)).toBe(1);
     expect(nearestIndex(new Float64Array(), 1)).toBeNull();
     expect(nearestIndex(values, NaN)).toBeNull();
   });

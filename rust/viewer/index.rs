@@ -21,6 +21,7 @@ pub(super) struct CachedLog {
     pub(super) metrics: BTreeSet<String>,
     pub(super) corrupt: u64,
     pub(super) surrogates: bool,
+    pub(super) extra_warnings: Vec<String>,
     pub(super) stopping: Arc<AtomicBool>,
 }
 
@@ -48,12 +49,13 @@ impl CachedLog {
             metrics: BTreeSet::new(),
             corrupt: 0,
             surrogates: false,
+            extra_warnings: Vec::new(),
             stopping,
         })
     }
 
     pub(super) fn warnings(&self) -> Vec<String> {
-        let mut warnings = Vec::new();
+        let mut warnings = self.extra_warnings.clone();
         if self.corrupt > 0 {
             warnings.push(format!("Skipped {} malformed records.", self.corrupt));
         }

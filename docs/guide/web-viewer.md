@@ -78,15 +78,46 @@ directly instead.
 
 ## Curve comparison
 
-The React + shadcn/ui workspace uses single-line run rows. Metrics are grouped
+The React + shadcn/ui workspace arranges independent rounded panels on a shared
+canvas. The Runs panel contains the application icon and name, run search, and
+the run list. The plus icon beside run search adds a directory. Its bottom row
+groups the **Live** toggle button, **Refresh**, and **Settings**;
+settings contains theme switching and sign out. On desktop, drag the panel's
+right edge to resize its width without changing its height. The focused edge
+also accepts Left/Right (Shift for larger changes), Home to reset, and Escape to cancel a drag.
+The button beside **Experiment tracker** collapses the desktop panel into a narrow
+rail. The application icon becomes the expand button, followed by Add and each
+run's colored checkbox; hover or focus a checkbox to see its run name.
+The rail shows all runs even when the expanded list is filtered, and keeps Live,
+Refresh, and Settings available. Expand again to restore the previous width and
+search without changing selection or reloading charts.
+Desktop collapse and mobile management expansion are saved independently in this
+browser and restored on reload. A warning appears if browser storage is unavailable.
+Chart panels resize with the available space without reloading their data.
+Source, details, and remove actions appear when a run is hovered or keyboard
+focused, remain visible while its source menu is open, and are always available
+on touch screens. Narrow screens use wider canvas margins and a compact Runs panel:
+scroll the named run chips horizontally to select runs, or expand management for
+source, details, and remove actions. Add, Live, Refresh, and Settings remain available.
+Run and metric search fields are hidden on narrow screens, and `/` does not focus search.
+Chart pin, settings, and expand actions likewise appear on hover or keyboard focus,
+and stay visible on touch screens. The resize grip appears only when hovered,
+keyboard focused, or dragged; search fields use a thin inset focus indicator.
+Dropdown menus share the panels' compact radii, surface colors, and subtle borders.
+
+The workspace uses single-line run rows. Metrics are grouped
 by the first segment of their name:
 `train/loss` and `train/optimizer/lr` appear under **train**; names without a
-namespace appear under **Other**. Each section shows six charts per page, with
-left/right arrows for navigation. Search resets pagination to the first matching
+namespace appear under **Other**. Each section has independent **Columns** and
+**Rows** dropdowns, both accepting 1–5 (default 4 columns and 2 rows).
+Page capacity is columns times rows, so the default desktop
+page shows up to eight charts in two rows. Left/right arrows navigate pages.
+Narrow screens use one column and the same configured row count.
+Search or a layout change resets pagination to the first matching
 page; groups can also be collapsed. Only the current page is queried and rendered.
 The sidebar contains
 only runs; each row provides source selection, details, and removal controls.
-Search, axis, and layout share one compact sticky toolbar (horizontally
+Search and axis share one rounded sticky toolbar panel (horizontally
 scrollable on narrow screens). Search filters charts immediately, matching full metric
 names case-insensitively (multiple words must all match). Press `/` to focus
 search and Escape to clear it. The header theme button switches between light
@@ -95,9 +126,31 @@ and dark themes, including chart axes and series colors, and saves the preferenc
 Each uPlot chart overlays the selected runs with consistent colors, with its
 legend centered above the plot. Values and the hovered step/time appear only in
 that chart's hover tooltip; cursors are not synchronized across charts.
-Use **Step** or **Wall time** to change
-alignment, and the layout buttons for
-one or two columns. Each chart can expand into a focused view. On narrow screens,
+Each series shows its actual nearest sample, never an interpolated value.
+Ties choose the left sample. The matched sample is highlighted with a larger
+marker, and the tooltip heading snaps to an actual sampled step/time.
+Use **Step**, **Wall time**, or **Relative time** to change alignment.
+Plots show only the left and bottom axis borders, with short outward ticks and
+horizontal grid lines. Y-axis space fits its labels to avoid excessive left
+padding. The X axis includes the first and last plotted
+data values, suppressing nearby regular ticks; endpoint labels are stacked when
+needed to remain readable in narrow charts. These details also appear in PNG exports.
+Relative time is elapsed time since the selected source's earliest valid
+timestamp, independently for each run, displayed in seconds, minutes, hours, or
+days. Filtering steps or downsampling does not reset that origin; records without
+valid timestamps are skipped with a warning.
+Each chart's pin button adds a copy to a separate **Pinned** section above
+the namespace groups, keeping the chart in its original section. Unpinning
+only removes the pinned copy. Both copies share the metric's chart settings.
+Pinned charts support the same rows, paging, filtering, and focus controls.
+Hover a chart title to reveal its grab handle, then drag it before or after
+another chart in the same section. Hold within 48 pixels of either section edge
+for 650 ms to turn a page while dragging; release over a chart to place it.
+Escape cancels a drag. Focused titles also support arrow-key reordering:
+left/right move one position, up/down move one row. Pinned and original sections
+have independent ordering. Pins, ordering, and each section's column and row counts are remembered in the current browser, independently of
+the server-synchronized run directories.
+Each chart can expand into a focused full-width view. On narrow screens,
 the sidebar controls collapse so curves remain the primary content.
 
 ### Per-chart settings
@@ -119,6 +172,41 @@ Smoothing and log filtering run in the Worker using cached raw data; settings
 changes do not reread logs or alter recorded values. Hover tooltips show the
 displayed values and identify active EMA smoothing. **Reset** restores the
 default controls; apply them to save the reset.
+
+### Combining sources
+
+Open an existing chart's settings and change **Source mode** from **Selected source**
+to **Overlay**, **Sum**, **Mean**, **Maximum**, or **Minimum**. The chart always
+shows the same metric; aggregation combines its values across source files within
+each experiment, never different metrics or different experiments.
+Choose sources with the checkboxes, or enter a wildcard under **Source pattern**:
+`rollout-*` selects `metrics.rollout-0.jsonl` through `metrics.rollout-7.jsonl`;
+`trainer-*` selects trainer sources. Full filenames such as
+`metrics.rollout-*.jsonl` also work. `*` matches any text and `?` matches one
+character. A nonempty pattern replaces the manual selection and automatically
+matches new available sources. Up to 128 inputs
+are supported; an empty or excessive match is reported explicitly.
+
+Overlay draws the selected sources as separate curves. Source colors distinguish
+sources, and different run line styles distinguish runs; legends and tooltips
+include both names. Reducers produce one curve per run, combining the selected
+sources in the same recorded step. Runs are never aggregated together.
+Only finite values present at that step participate: missing values are not
+interpolated, forward-filled, or replaced with zero, and an entirely missing step
+produces no sample. Means divide by the number of present values.
+Reduction happens on the server before downsampling, EMA smoothing, and log filtering.
+Time axes use the earliest selected-source timestamp at each step. Relative time
+starts at the earliest timestamp across the selected sources' entire histories,
+independently of metric presence, query window, and downsampling.
+Numeric overflow is reported and omitted.
+
+The original metric remains the chart's title and position; its subtitle identifies
+the combination mode and input count. Other charts and source logs are unchanged.
+Choices are saved with that chart's browser-local settings, shared by its pinned
+copy, and included in PNG exports. Source aggregation does not change the run's
+selected source in the sidebar. Cached requests are reused when returning to the
+same operation and inputs. Legacy metric-aggregation settings are removed on load,
+while smoothing, axes, height, and other appearance settings are preserved.
 
 ### Records and streaming
 
@@ -143,7 +231,8 @@ There is no workspace-wide metric limit. A Web Worker streams history over
 `/api/history/stream` as NDJSON and prepares finite per-run x/y arrays
 off the UI thread. Transferable `Float64Array` buffers move to uPlot's shared-axis,
 per-series data mode without cloning thousands of boxed numbers on the UI thread.
-Queries contain up to six metrics for the current page and share two concurrent
+Queries contain only metrics on the current section page (up to 20 with four
+columns and five rows) and share two concurrent
 streams. Each native chunk contains at most 256 points, with a bounded two-chunk
 channel providing backpressure. Disconnecting cancels the scan.
 
@@ -152,6 +241,10 @@ row (including 5,000+ points); larger ranges use extrema-preserving downsampling
 Sections initialize when approached. Scrolling away pauses subscriptions, drawing,
 after a short grace period; initialized canvases stay
 mounted so scrolling back does not repeatedly destroy and recreate plots.
+Completed views with unchanged request and transform keys reuse their current
+data without resubscribing or transferring worker snapshots. Canvas drawing is
+skipped unless data, dimensions, theme, or chart settings change. Changed source
+metadata and manual refresh still invalidate offscreen views when revisited.
 Hover values update lightweight DOM labels rather than rerendering React charts.
 Shared worker streams avoid
 duplicate scans for neighboring charts, and completed sources are cached with
@@ -172,7 +265,8 @@ workspace or refetching successful sources.
 
 Live is off by default. When enabled, it polls metadata every three seconds while the page is visible, fetching new
 curves only when source metadata changes. Visible charts update in place; old
-data remains visible with a loading indicator during refresh. Manual **Refresh**
+data remains visible during refresh. Each loading chart's border pulses instead
+of displaying a spinner; reduced-motion mode uses a steady border. Manual **Refresh**
 also invalidates curve queries. It refreshes selected runs, not unselected
 sidebar entries, and sees only complete rows already written to disk. It cannot display
 an open metric row or records still held in the training process's write buffer.

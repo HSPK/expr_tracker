@@ -99,6 +99,155 @@ def fetch(base, endpoint):
         return json.load(response)
 
 
+def source_history(base, run, sources, mode="sum", endpoint="/api/history/stream", **options):
+    query = urlencode({
+        "run": run, "files": json.dumps(sources), "aggregation": mode,
+        "metrics": json.dumps(["loss"]), "max_points": 64, **options,
+    })
+    if endpoint == "/api/history":
+        return fetch(base, endpoint + "?" + query)
+    with urlopen(base + endpoint + "?" + query, timeout=10) as response:
+        frames = [json.loads(line) for line in response]
+    assert frames[-1]["type"] == "end", frames
+    return {
+        "x": [x for frame in frames if frame["type"] == "points" for x in frame["x"]],
+        "series": [{"values": [y for frame in frames if frame["type"] == "points" for y in frame["ys"][0]]}],
+        "total": frames[0]["total"], "warnings": frames[-1]["warnings"],
+    }
+
+
+@pytest.mark.parametrize("endpoint", ["/api/history", "/api/history/stream"])
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("sum", [None, 4, 8, 8, None, 10]),
+    ("mean", [None, 2, 8, 4, None, 10]),
+    ("max", [None, 4, 8, 6, None, 10]),
+    ("min", [None, 0, 8, 2, None, 10]),
+])
+def test_source_aggregation_aligns_steps_not_rows_metrics_or_timestamps(viewer, endpoint, mode, expected):
+    base, run, log = viewer
+    sources = ["metrics.rollout-0.jsonl", "metrics.rollout-1.jsonl"]
+    (log / sources[0]).write_text(
+        '{"_step":-1,"_time":90,"unrelated":99}\n'
+        '{"_step":2,"_time":102,"loss":2,"decoy":10000}\n'
+        '{"_step":0,"_time":100,"loss":0}\n'
+        '{"_step":0,"other":999}\n'
+        '{"_step":3,"_time":103,"loss":null}\n'
+        '{"_step":4,"_time":104,"loss":NaN}\n'
+    )
+    (log / sources[1]).write_text(
+        '{"_step":2,"_time":1002,"loss":6}\n'
+        '{"_step":1,"_time":1001,"loss":8}\n'
+        '{"_step":0,"_time":1000,"loss":4}\n'
+        '{"_step":3,"_time":1003,"loss":null}\n'
+        '{"_step":4,"_time":1004,"loss":10}\n'
+    )
+    (log / "metrics.trainer-r0.jsonl").write_text('{"_step":0,"_time":-10000,"loss":99999}\n')
+    result = source_history(base, run, sources, mode, endpoint)
+    assert result["x"] == [-1, 0, 1, 2, 3, 4]
+    assert result["series"][0]["values"] == expected
+    assert any("non-finite source observations" in warning for warning in result["warnings"])
+    relative = source_history(base, run, sources, mode, endpoint, axis="relative", from_step="2", to_step="3")
+    assert relative["x"] == [12]
+    assert relative["series"][0]["values"] == [expected[3]]
+    assert source_history(base, run, sources, mode, endpoint, axis="time", from_step="2", to_step="3")["x"] == [102]
+
+
+@pytest.mark.parametrize("endpoint", ["/api/history", "/api/history/stream"])
+def test_source_aggregation_precedes_sampling_and_preserves_combined_extrema(viewer, endpoint):
+    base, run, log = viewer
+    sources = ["metrics.rollout-0.jsonl", "metrics.rollout-1.jsonl"]
+    for index, source in enumerate(sources):
+        (log / source).write_text("".join(json.dumps({
+            "_step": step, "loss": (step * 100 + (50000 if step == 123 else 0)) * (1 if index == 0 else -1)
+            + (777 if index == 1 and step == 321 else 0),
+        }) + "\n" for step in range(501)))
+    result = source_history(base, run, sources, endpoint=endpoint)
+    assert result["total"] == 501
+    assert len(result["x"]) <= 64
+    assert 321 in result["x"]
+    assert max(result["series"][0]["values"]) == pytest.approx(777)
+    assert min(result["series"][0]["values"]) == 0
+
+
+def test_source_aggregation_reports_overflow_and_rejects_invalid_sources(viewer):
+    base, run, log = viewer
+    maximum = sys.float_info.max
+    sources = [f"metrics.rollout-{index}.jsonl" for index in range(3)]
+    for index, source in enumerate(sources):
+        (log / source).write_text(json.dumps({"_step": 0, "loss": maximum if index < 2 else -maximum}) + "\n")
+    result = source_history(base, run, sources[:2])
+    assert result["series"][0]["values"] == [None]
+    assert any("numeric range" in warning for warning in result["warnings"])
+    assert source_history(base, run, sources[:2], "mean")["series"][0]["values"] == [maximum]
+    assert source_history(base, run, sources)["series"][0]["values"] == [maximum]
+    for overrides in [
+        {"files": "[]"}, {"files": json.dumps([sources[0], sources[0]])},
+        {"files": json.dumps(["spans.jsonl"])}, {"files": json.dumps(["../metrics.jsonl"])},
+        {"aggregation": "overlay"}, {"file": sources[0]},
+    ]:
+        query = urlencode({"run": run, "files": json.dumps(sources), "aggregation": "sum", "metrics": '["loss"]', **overrides})
+        with urlopen(base + "/api/history/stream?" + query, timeout=10) as response:
+            frames = [json.loads(line) for line in response]
+        assert frames[-1]["type"] == "error", (overrides, frames)
+
+
+def test_source_aggregation_ignores_sources_with_only_timestamps_or_other_metrics(viewer):
+    base, run, log = viewer
+    sources = [f"metrics.trainer-r{rank}.jsonl" for rank in range(3)]
+    for source, row in zip(sources, [
+        {"_step": 0, "_time": 100, "loss": 3},
+        {"_step": 0, "_time": 101},
+        {"_step": 0, "_time": 102, "decoy": 9000},
+    ], strict=True):
+        (log / source).write_text(json.dumps(row) + "\n")
+    result = source_history(base, run, sources, "mean")
+    assert result["series"][0]["values"] == [3]
+    assert any("2 selected sources have no recorded values" in warning for warning in result["warnings"])
+
+
+@pytest.mark.parametrize("endpoint", ["/api/history", "/api/history/stream"])
+def test_relative_time_uses_each_sources_first_valid_timestamp(viewer, endpoint):
+    base, run, log = viewer
+    sources = {
+        "metrics.elapsed.jsonl": 1_700_000_000,
+        "metrics.other.jsonl": 1_800_000_000,
+    }
+
+    def history(source, **options):
+        query = urlencode({
+            "run": run, "file": source, "metrics": json.dumps(["loss"]),
+            "axis": "relative", "max_points": 64, **options,
+        })
+        if endpoint == "/api/history":
+            return fetch(base, endpoint + "?" + query)["x"]
+        with urlopen(base + endpoint + "?" + query, timeout=10) as response:
+            frames = [json.loads(line) for line in response]
+        assert frames[-1]["type"] == "end", frames
+        return [x for frame in frames if frame["type"] == "points" for x in frame["x"]]
+
+    for source, start in sources.items():
+        (log / source).write_text(
+            '{"_step":-1,"_time":null,"loss":99}\n'
+            + json.dumps({"_step": 0, "_time": start, "unrelated": 1}) + "\n"
+            + "".join(json.dumps({
+                "_step": step, "_time": start + step * 0.5, "loss": step,
+            }) + "\n" for step in range(1, 200))
+        )
+        xs = history(source)
+        assert xs[0] == 0
+        assert xs[-1] == 99.5
+        assert len(xs) <= 64
+        assert history(source, from_step="100", to_step="103") == [50, 50.5, 51]
+        with (log / source).open("a") as output:
+            output.write(json.dumps({"_step": 200, "_time": start + 100, "loss": 0}) + "\n")
+        assert history(source)[-1] == 100
+        assert history(source, axis="time", from_step="100", to_step="103") == [
+            start + 50, start + 50.5, start + 51,
+        ]
+    (log / "metrics.missing.jsonl").write_text('{"_step":0,"loss":1}\n')
+    assert history("metrics.missing.jsonl") == []
+
+
 def test_packaged_native_server_serves_assets_and_segmented_history(viewer):
     base, run, _ = viewer
     with urlopen(base, timeout=10) as response:
