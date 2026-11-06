@@ -64,7 +64,7 @@ export function Session() {
               <label htmlFor="access-key" className="text-sm font-medium">Access key</label>
               <div className="relative">
                 <Input id="access-key" name="access-key" type={showKey ? "text" : "password"} autoComplete="current-password" maxLength={256}
-                  placeholder="Key printed by the server" value={key} onChange={event => setKey(event.target.value)} className="pr-10 font-mono" autoFocus />
+                  placeholder="Key printed by the server" value={key} onChange={event => setKey(event.target.value)} className="pr-10 font-mono" />
                 <Button type="button" size="icon-sm" variant="ghost" className="absolute top-0.5 right-1" aria-label={showKey ? "Hide key" : "Show key"}
                   onClick={() => setShowKey(value => !value)}>{showKey ? <EyeOff /> : <Eye />}</Button>
               </div>

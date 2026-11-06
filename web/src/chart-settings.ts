@@ -9,7 +9,10 @@ export interface ChartSettings {
   points: "auto" | "show" | "hide";
   height: number;
   aggregation?: SourceAggregation;
+  width?: ChartWidth;
 }
+export type ChartWidth = "quarter" | "third" | "half" | "wide";
+export const chartWidths: readonly (readonly [ChartWidth, string])[] = [["quarter", "1/4"], ["third", "1/3"], ["half", "1/2"], ["wide", "1/1"]];
 
 export interface CurveTransform {
   smoothing: number;
@@ -22,6 +25,7 @@ export const defaultChartSettings: ChartSettings = {
 const storageKey = "et-chart-settings-v1";
 
 export function settingsError(settings: ChartSettings): string {
+  if (settings.width !== undefined && !chartWidths.some(([width]) => width === settings.width)) return "Choose a valid chart width.";
   if (settings.aggregation !== undefined) {
     const problem = aggregationError(settings.aggregation);
     if (problem) return problem;
@@ -48,8 +52,8 @@ export function loadChartSettings(metric: string): ChartSettings {
     const saved = stored?.aggregation && "metrics" in stored.aggregation
       ? {...stored, aggregation: undefined} : stored;
     if (saved && !settingsError(saved)) {
-      const {smoothing, scale, min, max, points, height, aggregation} = saved;
-      return {smoothing, scale, min, max, points, height, ...(aggregation ? {aggregation} : {})};
+      const {smoothing, scale, min, max, points, height, aggregation, width} = saved;
+      return {smoothing, scale, min, max, points, height, ...(aggregation ? {aggregation} : {}), ...(width ? {width} : {})};
     }
   } catch { /* Corrupt or unavailable storage uses defaults. */ }
   return {...defaultChartSettings};
@@ -60,8 +64,8 @@ export function saveChartSettings(metric: string, settings: ChartSettings): bool
   try {
     let metrics: Record<string, ChartSettings> = {};
     try {metrics = storedSettings();} catch { /* Replace corrupt settings. */ }
-    const {smoothing, scale, min, max, points, height, aggregation} = settings;
-    localStorage.setItem(storageKey, JSON.stringify({version: 1, metrics: {...metrics, [metric]: {smoothing, scale, min, max, points, height, aggregation}}}));
+    const {smoothing, scale, min, max, points, height, aggregation, width} = settings;
+    localStorage.setItem(storageKey, JSON.stringify({version: 1, metrics: {...metrics, [metric]: {smoothing, scale, min, max, points, height, aggregation, width}}}));
     return true;
   } catch {
     return false;

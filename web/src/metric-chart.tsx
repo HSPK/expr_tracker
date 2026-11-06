@@ -128,7 +128,7 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       return Math.ceil(12 + Math.max(0, ...(values ?? []).map(value => labelWidth(chart, String(value ?? "")))));
     }
     let yLabelSize = 12;
-    const axisStroke = () => themeRef.current === "dark" ? "#424954" : "#cbd2dd";
+    const axisStroke = () => themeRef.current === "dark" ? "#292d35" : "#e2e6ed";
     const chart = new uPlot({
       width: Math.max(120, host.clientWidth), height: settingsRef.current.height,
       mode: 2,
@@ -159,7 +159,7 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
         {stroke: () => themeRef.current === "dark" ? "#9197a4" : "#596273",
           splits: (_chart, _index, min, max, increment) => settingsRef.current.scale === "log" ? logTicks(min, max) : numericTicks(min, max, increment),
           font: xFont, gap: 4,
-          grid: {stroke: () => themeRef.current === "dark" ? "#292d35" : "#e2e6ed"},
+          grid: {stroke: axisStroke},
           ticks: {show: true, size: 4, stroke: axisStroke}, border: {show: true, stroke: axisStroke},
           size: (chart, values, _index, cycle) => {
             const measured = yAxisSize(chart, values);
@@ -331,7 +331,7 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       <div className="relative">
         <div ref={surface} role="img" aria-label={`${metric} comparison chart`} className="min-w-0 overflow-hidden" />
         <div ref={tooltip} role="tooltip" aria-label={`${metric} values`} hidden
-          className={`pointer-events-none absolute z-20 max-h-[calc(100dvh-1rem)] w-max min-w-40 overflow-auto rounded-lg border border-border/70 bg-popover text-popover-foreground shadow-lg shadow-black/10 ${overlay ? "max-w-[calc(100vw-1rem)]" : "max-w-[calc(100%-1rem)]"}`}>
+          className={`chart-tooltip pointer-events-none absolute z-20 max-h-[calc(100dvh-1rem)] w-max min-w-40 overflow-auto rounded-md border border-border bg-card text-card-foreground shadow-none ${overlay ? "max-w-[calc(100vw-1rem)]" : "max-w-[calc(100%-1rem)]"}`}>
           <span ref={position} className="block border-b border-border/60 px-2.5 py-1.5 text-[11px] leading-4 tabular-nums text-muted-foreground" />
           <div className="grid items-center gap-x-3 gap-y-1.5 px-2.5 py-2 text-xs"
             style={overlay ? {gridTemplateColumns: `minmax(5rem, 1fr) repeat(${runs.length}, minmax(3.5rem, auto))`} : undefined}>

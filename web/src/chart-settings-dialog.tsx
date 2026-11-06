@@ -1,6 +1,6 @@
 import {useState} from "react";
 import {ChevronLeft, ChevronRight, Download, Loader2, RotateCcw} from "lucide-react";
-import {defaultChartSettings, settingsError, type ChartSettings} from "./chart-settings";
+import {chartWidths, defaultChartSettings, settingsError, type ChartSettings} from "./chart-settings";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle} from "@/components/ui/dialog";
@@ -49,7 +49,7 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
     try {await onExport();} catch (error) {setError(String(error));}
     finally {setExporting(false);}
   }
-  const sourceControls = <fieldset className={`min-w-0 space-y-2.5 ${draft.aggregation ? "" : "border-b pb-4"}`}>
+  const sourceControls = <fieldset className={`min-w-0 space-y-2 ${draft.aggregation ? "" : "border-b pb-2"}`}>
           <legend className="mb-2 text-xs font-medium">Sources</legend>
           <Select value={draft.aggregation?.mode ?? "single"} onValueChange={value => {
             if (value === "single") {
@@ -103,7 +103,7 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
             <p className="text-[11px] text-muted-foreground">{matches.length} sources {automatic ? "matched" : "selected"} · maximum 128</p>
           </>}
         </fieldset>;
-  const appearanceControls = <fieldset className="min-w-0 space-y-4">
+  const appearanceControls = <fieldset className="min-w-0 space-y-2">
         <legend className="mb-2 text-xs font-medium">Appearance</legend>
         <div className="space-y-2">
           <label htmlFor="chart-ema" className="text-xs font-medium">Smoothing · EMA</label>
@@ -114,7 +114,16 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
               onChange={event => setDraft({...draft, smoothing: event.target.value})} />
           </div>
         </div>
-        <div className="grid min-w-0 grid-cols-2 gap-3">
+        <div className="grid min-w-0 grid-cols-2 gap-2">
+          <div className="min-w-0 space-y-1.5"><span className="text-xs font-medium">Width</span>
+            <Select value={draft.width ?? ""} onValueChange={width => {
+              const choice = chartWidths.find(([value]) => value === width);
+              if (choice) setDraft({...draft, width: choice[0]});
+            }}>
+              <SelectTrigger aria-label="Chart width" className="w-full"><SelectValue placeholder="Section layout" /></SelectTrigger>
+              <SelectContent position="popper">{chartWidths.map(([width, label]) => <SelectItem key={width} value={width}>{label}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
           <div className="min-w-0 space-y-1.5"><span className="text-xs font-medium">Y scale</span>
             <Select value={draft.scale} onValueChange={value => setDraft({...draft, scale: value as ChartSettings["scale"]})}>
               <SelectTrigger aria-label="Y scale" className="w-full"><SelectValue /></SelectTrigger>
@@ -136,15 +145,15 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
         </div>
       </fieldset>;
   return <Dialog open onOpenChange={open => {if (!open) onClose();}}>
-    <DialogContent className={`min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-md ${draft.aggregation ? "md:max-w-[min(48rem,calc(100vw-2rem))]" : ""}`}>
-      <DialogHeader className="min-w-0"><DialogTitle>Chart settings</DialogTitle>
+    <DialogContent className={`compact-chart-editor min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-md ${draft.aggregation ? "md:max-w-[min(44rem,calc(100vw-2rem))]" : ""}`}>
+      <DialogHeader className="min-w-0"><DialogTitle>Edit chart</DialogTitle>
         <DialogDescription className="truncate font-mono text-xs" title={metric}>{metric}</DialogDescription></DialogHeader>
-      <form onSubmit={event => {event.preventDefault(); apply();}} className="min-w-0 space-y-4">
-        {draft.aggregation ? <Tabs value={panel} onValueChange={setPanel} className="min-w-0 gap-4">
-          <TabsList aria-label="Chart settings panels" className="w-full md:hidden">
+      <form onSubmit={event => {event.preventDefault(); apply();}} className="min-w-0 space-y-2">
+        {draft.aggregation ? <Tabs value={panel} onValueChange={setPanel} className="min-w-0 gap-2">
+          <TabsList aria-label="Edit chart panels" className="w-full md:hidden">
             <TabsTrigger value="sources">Sources</TabsTrigger><TabsTrigger value="appearance">Appearance</TabsTrigger>
           </TabsList>
-          <div className="grid min-w-0 gap-6 md:grid-cols-2">
+          <div className="grid min-w-0 gap-3 md:grid-cols-2">
             <TabsContent forceMount value="sources" className="min-w-0 data-[state=inactive]:hidden md:data-[state=inactive]:block">{sourceControls}</TabsContent>
             <TabsContent forceMount value="appearance" className="min-w-0 data-[state=inactive]:hidden md:data-[state=inactive]:block">{appearanceControls}</TabsContent>
           </div>
@@ -156,8 +165,8 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
             {exporting ? <Loader2 className="animate-spin" /> : <Download />}Export PNG
           </Button>
         </div>
-        <DialogFooter className="mx-0 mb-0 flex-row justify-end rounded-none bg-transparent px-0 pt-3 pb-0">
-          <Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit">Apply settings</Button>
+        <DialogFooter className="mx-0 mb-0 flex-row justify-end rounded-none bg-transparent px-0 pt-2 pb-0">
+          <Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit">Save changes</Button>
         </DialogFooter>
       </form>
     </DialogContent>

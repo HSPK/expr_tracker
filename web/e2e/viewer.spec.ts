@@ -98,6 +98,49 @@ async function hoverCurve(page: Page, metric: string): Promise<void> {
   await expect(chart.getByRole("tooltip")).toBeVisible();
 }
 
+test("chart fractions persist without replacing canvases and fit narrow viewports", async ({page}) => {
+  const run = join(directory, "fractional-widths");
+  await mkdir(run);
+  await writeFile(join(run, "metrics.jsonl"), '{"_step":0,"width/a":1,"width/b":2,"width/c":3,"width/d":4}\n{"_step":1,"width/a":2,"width/b":3,"width/c":4,"width/d":5}\n');
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(address);
+  await addRun(page, run);
+  const chart = page.locator('[data-metric="width/a"]'), slot = page.locator('[data-metric-slot="width/a"]');
+  await expect(chart.locator("canvas")).toBeVisible();
+  const canvas = await chart.locator("canvas").elementHandle();
+  for (const [width, fraction] of [["quarter", .25], ["third", 1 / 3], ["half", .5], ["wide", 1]] as const) {
+    await chart.getByRole("button", {name: "Settings for width/a", exact: true}).click();
+    const dialog = page.getByRole("dialog", {name: "Edit chart", exact: true});
+    await dialog.getByRole("combobox", {name: "Chart width", exact: true}).click();
+    await expect(page.getByRole("option")).toHaveText(["1/4", "1/3", "1/2", "1/1"]);
+    await page.getByRole("option", {name: {"quarter": "1/4", "third": "1/3", "half": "1/2", "wide": "1/1"}[width], exact: true}).click();
+    await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+    await expect(slot).toHaveAttribute("data-chart-width", width);
+    const full = await slot.evaluate(node => node.parentElement!.getBoundingClientRect().width);
+    expect((await slot.boundingBox())!.width).toBeCloseTo(full * fraction - 16, 0);
+    expect(await canvas!.evaluate(node => node.isConnected)).toBe(true);
+  }
+  await chart.getByRole("button", {name: "Settings for width/a", exact: true}).click();
+  let dialog = page.getByRole("dialog", {name: "Edit chart", exact: true});
+  await dialog.getByRole("combobox", {name: "Chart width", exact: true}).click();
+  await page.getByRole("option", {name: "1/4", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await page.reload();
+  await expect(slot).toHaveAttribute("data-chart-width", "quarter");
+  await hoverCurve(page, "width/a");
+  await expect(chart.getByRole("tooltip")).toHaveCSS("box-shadow", "none");
+  for (const width of [679, 390, 320]) {
+    await page.setViewportSize({width, height: 844});
+    const full = await slot.evaluate(node => node.parentElement!.getBoundingClientRect().width);
+    expect((await slot.boundingBox())!.width).toBeCloseTo(full - 16, 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await chart.getByRole("button", {name: "Settings for width/a", exact: true}).click();
+    dialog = page.getByRole("dialog", {name: "Edit chart", exact: true});
+    await expect(dialog.getByRole("button", {name: "Save changes", exact: true})).toBeInViewport({ratio: 1});
+    await dialog.getByRole("button", {name: "Cancel", exact: true}).click();
+  }
+});
+
 async function reorderRun(page: Page, name: string, count: number): Promise<Locator> {
   await page.setViewportSize({width: 1600, height: 1200});
   const root = join(directory, name);
@@ -492,16 +535,15 @@ test("collapses Runs into a narrow rail and restores its resized width without r
   await expect.poll(() => section.locator(".uplot").evaluateAll(elements =>
     elements.every(element => Math.abs(element.getBoundingClientRect().width - element.parentElement!.clientWidth) <= 1))).toBe(true);
   expect(await canvas!.evaluate(element => element.isConnected)).toBe(true);
-  for (const name of ["Live", "Refresh", "Workspace settings"]) {
+  for (const name of ["Live", "Refresh", "Sign out"]) {
     const control = panel.getByRole("button", {name, exact: true});
     await expect(control).toBeVisible();
     const box = (await control.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(rail.x);
     expect(box.x + box.width).toBeLessThanOrEqual(rail.x + rail.width);
   }
-  await panel.getByRole("button", {name: "Workspace settings", exact: true}).click();
-  await expect(page.getByRole("dialog", {name: "Workspace settings", exact: true})).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(panel.getByRole("button", {name: /Switch to .* theme/})).toBeVisible();
+  await expect(panel.getByRole("button", {name: "Workspace settings", exact: true})).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expand.press("Enter");
@@ -784,16 +826,17 @@ test("plots open axes with outward ticks, balanced label margins and unclipped X
   await expect.poll(() => canvas.evaluate(element => {
     if (!(element instanceof HTMLCanvasElement)) throw new Error("Expected a chart canvas");
     const strokes: {color: string; lines: number[][]}[] = JSON.parse(element.dataset.drawnStrokes ?? "[]");
-    const axes = strokes.filter(stroke => stroke.color === "#cbd2dd").flatMap(stroke => stroke.lines);
-    const grids = strokes.filter(stroke => stroke.color === "#e2e6ed").flatMap(stroke => stroke.lines);
+    const axes = strokes.filter(stroke => stroke.color === "#e2e6ed").flatMap(stroke => stroke.lines);
     const labels: {left: number; right: number; align: string}[] = JSON.parse(element.dataset.drawnLabels ?? "[]");
     const yLabels = labels.filter(label => label.align === "right");
     const xLabels = labels.filter(label => label.align === "center");
     const ratio = element.width / element.getBoundingClientRect().width;
     const verticalBorders = axes.filter(([x1, y1, x2, y2]) => x1 === x2 && Math.abs(y2 - y1) > 20 * ratio);
-    const horizontalBorders = axes.filter(([x1, y1, x2, y2]) => y1 === y2 && Math.abs(x2 - x1) > 20 * ratio);
-    if (verticalBorders.length !== 1 || horizontalBorders.length !== 1 || !yLabels.length || !xLabels.length) return false;
+    if (verticalBorders.length !== 1 || !yLabels.length || !xLabels.length) return false;
     const [left, top, , bottom] = verticalBorders[0];
+    const horizontalBorders = axes.filter(([x1, y1, x2, y2]) => y1 === bottom && y1 === y2 && Math.abs(x2 - x1) > 20 * ratio);
+    if (horizontalBorders.length !== 1) return false;
+    const grids = axes.filter(([x1, y1, x2, y2]) => y1 > top && y1 < bottom && y1 === y2 && Math.abs(x2 - x1) > 20 * ratio);
     const right = Math.max(horizontalBorders[0][0], horizontalBorders[0][2]);
     const outwardYTicks = axes.filter(([x1, y1, x2, y2]) => y1 === y2 && x1 === left && Math.abs(x1 - x2 - 4 * ratio) < 1);
     const outwardXTicks = axes.filter(([x1, y1, x2, y2]) => x1 === x2 && y1 === bottom && Math.abs(y2 - y1 - 4 * ratio) < 1);
@@ -802,7 +845,7 @@ test("plots open axes with outward ticks, balanced label margins and unclipped X
     const context = element.getContext("2d")!;
     const borderPixels = [[left, (top + bottom) / 2], [(left + right) / 2, bottom]].every(([x, y]) => {
       const pixel = context.getImageData(Math.ceil(x), Math.ceil(y), 1, 1).data;
-      return pixel[3] > 200 && Math.abs(pixel[0] - 203) < 10 && Math.abs(pixel[1] - 210) < 10;
+      return pixel[3] > 200 && Math.abs(pixel[0] - 226) < 10 && Math.abs(pixel[1] - 230) < 10 && Math.abs(pixel[2] - 237) < 10;
     });
     return borderPixels && grids.length > 0 && grids.every(([, y1, , y2]) => y1 === y2) &&
       outwardYTicks.length > 1 && outwardXTicks.length > 1 && left / ratio < 55 &&
@@ -872,7 +915,7 @@ test("run and chart actions appear on hover or keyboard focus and remain availab
     await expect(mobile.locator(".run-actions")).toHaveCSS("opacity", "1");
     await expect(mobile.locator(".chart-actions")).toHaveCSS("opacity", "1");
     await mobile.getByRole("button", {name: "Settings for loss", exact: true}).click();
-    await expect(mobile.getByRole("dialog", {name: "Chart settings", exact: true})).toBeVisible();
+    await expect(mobile.getByRole("dialog", {name: "Edit chart", exact: true})).toBeVisible();
     await mobile.getByRole("button", {name: "Cancel", exact: true}).click();
     await mobile.getByRole("button", {name: "Details for training", exact: true}).click();
     await expect(mobile.getByRole("dialog")).toBeVisible();
@@ -1083,8 +1126,8 @@ test("sizes pages by independent section columns and rows, including after reloa
     await train.getByRole("combobox", {name: "Columns for train", exact: true}).click();
     await page.getByRole("option", {name: `${columns} ${columns === 1 ? "column" : "columns"}`, exact: true}).click();
     await expect(train.locator("[data-metric-slot]")).toHaveCount(columns * 2);
-    await expect.poll(() => train.locator("[data-metric-slot]").first().locator("..")
-      .evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length)).toBe(columns);
+    await expect.poll(() => train.locator("[data-metric-slot]").evaluateAll(slots =>
+      slots.filter(slot => Math.abs(slot.getBoundingClientRect().top - slots[0].getBoundingClientRect().top) < 1).length)).toBe(columns);
     await expect(evaluation.getByRole("combobox", {name: "Columns for eval", exact: true})).toHaveText("4 columns");
   }
   await evaluation.getByRole("button", {name: "Next eval page", exact: true}).click();
@@ -1194,9 +1237,9 @@ test("reorders titles with mouse and keyboard, preserving independent pinned ord
   expect(await chartOrder(pinned)).toEqual(["train/m01", "train/m02"]);
   expect((await chartOrder(train)).slice(0, 3)).toEqual(["train/m02", "train/m01", "train/m00"]);
   await pinned.getByRole("button", {name: "Settings for train/m02", exact: true}).click();
-  const dialog = page.getByRole("dialog", {name: "Chart settings"});
+  const dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByLabel("Chart height", {exact: true}).fill("260");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect.poll(() => page.locator('[data-metric="train/m02"] .uplot')
     .evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height))).toEqual([260, 260]);
   await page.reload();
@@ -1308,15 +1351,15 @@ test("combines the same metric across wildcard sources independently per run", a
   page.on("request", request => {const url = new URL(request.url()); if (url.pathname === "/api/history/stream") queries.push(url);});
   const chart = await addAggregationRuns(page, "aggregation-operations");
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  let dialog = page.getByRole("dialog", {name: "Chart settings"});
+  let dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Sum", exact: true}).click();
   await dialog.getByLabel("Source pattern", {exact: true}).fill("missing-*");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(dialog.getByRole("alert")).toContainText("No selected sources match");
   await dialog.getByLabel("Source pattern", {exact: true}).fill("rollout-*");
   await expect(dialog).toContainText("8 sources matched");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-aggregation", "sum");
   await expect(chart).toHaveAttribute("data-series-points", "3,3");
   await expect(page.getByLabel("Loading loss", {exact: true})).toHaveCount(0);
@@ -1330,10 +1373,10 @@ test("combines the same metric across wildcard sources independently per run", a
     ["sum", "Sum", ["33", "66"]],
   ] as const) {
     await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-    dialog = page.getByRole("dialog", {name: "Chart settings"});
+    dialog = page.getByRole("dialog", {name: "Edit chart"});
     await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
     await page.getByRole("option", {name, exact: true}).click();
-    await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+    await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
     await expect(chart).toHaveAttribute("data-aggregation", mode);
     await expect(chart).toHaveAttribute("data-series-points", "3,3");
     tooltip = await hoverChart(chart, 2 / 3);
@@ -1354,18 +1397,18 @@ test("overlays source colors and run styles, and exports and restores the chart"
   page.on("request", request => {const url = new URL(request.url()); if (url.pathname === "/api/history/stream") queries.push(url);});
   const chart = await addAggregationRuns(page, "aggregation-overlay");
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  let dialog = page.getByRole("dialog", {name: "Chart settings"});
+  let dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Sum", exact: true}).click();
   await dialog.getByLabel("Source pattern", {exact: true}).fill("rollout-*");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3,3");
   await expect(page.getByLabel("Loading loss", {exact: true})).toHaveCount(0);
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Overlay", exact: true}).click();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3,2,3,3,3,3,3,3,3,2,3,3,3,3,3,3");
   const legend = chart.getByLabel("loss legend", {exact: true});
   await expect(legend).toContainText("aggregation-overlay-1");
@@ -1381,7 +1424,7 @@ test("overlays source colors and run styles, and exports and restores the chart"
   expect(new Set(queries.filter(url => !url.searchParams.has("files")).map(url => url.searchParams.get("file"))).size).toBe(9);
   await expect(page.locator('[data-metric="decoy"]')).toHaveAttribute("data-aggregation", "single");
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   const downloadEvent = page.waitForEvent("download");
   await dialog.getByRole("button", {name: "Export PNG", exact: true}).click();
   const download = await downloadEvent;
@@ -1396,11 +1439,11 @@ test("overlays source colors and run styles, and exports and restores the chart"
 test("saves manual source selection, preserves zero and missing rows, and shares aggregation with pinned copies", async ({page}) => {
   const chart = await addAggregationRuns(page, "aggregation-manual");
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  let dialog = page.getByRole("dialog", {name: "Chart settings"});
+  let dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Sum", exact: true}).click();
   for (const source of ["rollout-0", "rollout-1"]) await dialog.getByRole("checkbox", {name: `Include source ${source}`, exact: true}).check();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3,3");
   await expect((await hoverChart(chart, 2 / 3)).locator(".font-mono")).toHaveText(["0", "0"]);
   await expect((await hoverChart(chart, 0.95)).locator(".font-mono")).toHaveText(["5", "10"]);
@@ -1411,10 +1454,10 @@ test("saves manual source selection, preserves zero and missing rows, and shares
   const pinned = page.getByRole("region", {name: "Pinned metrics", exact: true});
   await expect(pinned.locator('[data-metric="loss"]')).toHaveAttribute("data-aggregation", "sum");
   await pinned.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Maximum", exact: true}).click();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(page.locator('[data-metric="loss"]')).toHaveCount(2);
   await expect.poll(() => page.locator('[data-metric="loss"]').evaluateAll(elements => elements.map(element => element.getAttribute("data-aggregation"))))
     .toEqual(["max", "max"]);
@@ -1424,13 +1467,13 @@ test("saves manual source selection, preserves zero and missing rows, and shares
   await expect(original).toHaveAttribute("data-series-points", "3,3");
   await expect((await hoverChart(original, 0.95)).locator(".font-mono")).toHaveText(["3", "6"]);
   await original.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   await expect(dialog.getByRole("checkbox", {name: "Include source rollout-0", exact: true})).toBeChecked();
   await expect(dialog.getByRole("checkbox", {name: "Include source rollout-1", exact: true})).toBeChecked();
   await expect(dialog.getByRole("checkbox", {name: "Include source rollout-2", exact: true})).not.toBeChecked();
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Selected source", exact: true}).click();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(original).toHaveAttribute("data-aggregation", "single");
   await expect(original).toHaveAttribute("data-series-points", "4,4");
   await expect((await hoverChart(original, 0.95)).locator(".font-mono")).toHaveText(["999", "1,998"]);
@@ -1447,18 +1490,18 @@ test("ignores timestamp-only and unrelated-metric sources instead of diluting th
   await addRun(page, root);
   const chart = page.locator('[data-metric="loss"]');
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  const dialog = page.getByRole("dialog", {name: "Chart settings"});
+  const dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Mean", exact: true}).click();
   await dialog.getByLabel("Source pattern", {exact: true}).fill("trainer-*");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3");
   await expect((await hoverChart(chart, 0.95)).locator(".font-mono")).toHaveText("6");
   await expect(chart.locator("..").getByRole("status")).toContainText("2 selected sources have no recorded values");
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Overlay", exact: true}).click();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3,0,0");
   await expect((await hoverChart(chart, 0.95)).locator(".font-mono")).toHaveText(["6", "—", "—"]);
   await expect(chart.locator("..").getByRole("status")).toContainText("2 run/source series have no finite values");
@@ -1479,11 +1522,11 @@ test("loads 128 sources independently of metric page size and rejects a growing 
   await addRun(page, root);
   const chart = page.locator('[data-metric="loss"]');
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  const dialog = page.getByRole("dialog", {name: "Chart settings"});
+  const dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Sum", exact: true}).click();
   await dialog.getByLabel("Source pattern", {exact: true}).fill("rollout-*");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3");
   await hoverCurve(page, "loss");
   await expect(chart.getByRole("tooltip").locator(".font-mono")).toHaveText("8,128");
@@ -1514,7 +1557,7 @@ async function expectSettingsFit(dialog: Locator): Promise<void> {
   )).toBe(0);
   await expect(dialog).toBeInViewport({ratio: 1});
   await expect(dialog.getByRole("button", {name: "Cancel", exact: true})).toBeInViewport({ratio: 1});
-  await expect(dialog.getByRole("button", {name: "Apply settings", exact: true})).toBeInViewport({ratio: 1});
+  await expect(dialog.getByRole("button", {name: "Save changes", exact: true})).toBeInViewport({ratio: 1});
 }
 
 test("resizes chart settings without overflow and paginates long source choices", async ({page}) => {
@@ -1528,7 +1571,7 @@ test("resizes chart settings without overflow and paginates long source choices"
   await page.goto(address);
   await addRun(page, root);
   await page.getByRole("button", {name: "Settings for train/base", exact: true}).click();
-  const dialog = page.getByRole("dialog", {name: "Chart settings"});
+  const dialog = page.getByRole("dialog", {name: "Edit chart"});
   await expectSettingsFit(dialog);
   const singleWidth = (await dialog.boundingBox())!.width;
   for (const mode of ["Overlay", "Sum", "Mean", "Maximum", "Minimum", "Selected source"]) {
@@ -1576,7 +1619,7 @@ test("keeps mobile settings reachable and removes dialog and sheet backdrop blur
   const chart = await addAggregationRuns(page, "settings-mobile", [1]);
   await page.setViewportSize({width: 390, height: 844});
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  const dialog = page.getByRole("dialog", {name: "Chart settings"});
+  const dialog = page.getByRole("dialog", {name: "Edit chart"});
   await expectSettingsFit(dialog);
   await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCSS("backdrop-filter", "none");
   await expect(dialog).toHaveCSS("filter", "none");
@@ -1591,7 +1634,7 @@ test("keeps mobile settings reachable and removes dialog and sheet backdrop blur
   await dialog.getByLabel("EMA weight", {exact: true}).fill("0.5");
   await dialog.getByRole("tab", {name: "Sources", exact: true}).click();
   await expect(dialog.getByRole("checkbox", {name: "Include source rollout-1", exact: true})).toBeChecked();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-aggregation", "overlay");
   await expect(chart).toHaveAttribute("data-smoothing", "0.5");
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
@@ -1663,14 +1706,16 @@ test("persists independent chart settings, transforms cached data, and exports P
   expect(Number(await loss.locator(".uplot").getAttribute("data-y-min"))).toBeLessThan(1);
   const initialRequests = historyRequests;
   await page.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  let dialog = page.getByRole("dialog", {name: "Chart settings"});
+  let dialog = page.getByRole("dialog", {name: "Edit chart"});
+  await expect(dialog).toBeFocused();
+  await expect(dialog.getByLabel("EMA weight", {exact: true})).not.toBeFocused();
   await dialog.getByLabel("EMA weight", {exact: true}).fill("0.5");
   await dialog.getByLabel("Y minimum", {exact: true}).fill("0");
   await dialog.getByLabel("Y maximum", {exact: true}).fill("6");
   await dialog.getByLabel("Chart height", {exact: true}).fill("320");
   await dialog.getByRole("combobox", {name: "Data points", exact: true}).click();
   await page.getByRole("option", {name: "Show", exact: true}).click();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(dialog).not.toBeVisible();
   await expect(loss).toHaveAttribute("data-smoothing", "0.5");
   await expect(loss).toHaveAttribute("data-points", "show");
@@ -1683,7 +1728,7 @@ test("persists independent chart settings, transforms cached data, and exports P
   await expect(page.locator('[data-metric="reward"]')).toHaveAttribute("data-smoothing", "0");
   expect(historyRequests).toBe(initialRequests);
   await page.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   const downloadEvent = page.waitForEvent("download");
   await dialog.getByRole("button", {name: "Export PNG", exact: true}).click();
   const download = await downloadEvent;
@@ -1697,14 +1742,14 @@ test("persists independent chart settings, transforms cached data, and exports P
   await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("3.5");
   const requestsBeforeLog = historyRequests;
   await page.getByRole("button", {name: "Settings for log_metric", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("combobox", {name: "Y scale", exact: true}).click();
   await page.getByRole("option", {name: "Logarithmic", exact: true}).click();
   await dialog.getByLabel("Y minimum", {exact: true}).fill("0");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(dialog.getByRole("alert")).toContainText("positive");
   await dialog.getByLabel("Y minimum", {exact: true}).fill("");
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   const logarithmic = page.locator('[data-metric="log_metric"]');
   await expect(logarithmic).toHaveAttribute("data-y-scale", "log");
   await expect(logarithmic).toHaveAttribute("data-series-points", "1");
@@ -1713,9 +1758,9 @@ test("persists independent chart settings, transforms cached data, and exports P
   expect(Number(await logarithmic.locator(".uplot").getAttribute("data-y-min"))).toBeGreaterThan(0);
   expect(historyRequests).toBe(requestsBeforeLog);
   await page.getByRole("button", {name: "Settings for loss", exact: true}).click();
-  dialog = page.getByRole("dialog", {name: "Chart settings"});
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("button", {name: "Reset", exact: true}).click();
-  await dialog.getByRole("button", {name: "Apply settings", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(loss).toHaveAttribute("data-smoothing", "0");
   await hoverCurve(page, "loss");
   await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("5");
@@ -1908,7 +1953,6 @@ test("login, sign out, and persisted themes work without Basic-auth prompts", as
   await expect(page.getByRole("complementary", {name: "Runs panel", exact: true})).toBeVisible();
   await addRun(page, join(directory, "demo", "training"));
   const canvas = await page.locator(".chart-card canvas").first().elementHandle();
-  await page.getByRole("button", {name: "Workspace settings", exact: true}).click();
   await page.getByRole("button", {name: `Switch to ${wasDark ? "dark" : "light"} theme`}).click();
   expect(await canvas!.evaluate(node => node.isConnected)).toBe(true);
   await page.getByRole("button", {name: "Sign out", exact: true}).click();

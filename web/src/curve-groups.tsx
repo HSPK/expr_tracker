@@ -48,7 +48,9 @@ interface GroupProps {
   onPin: (metric: string) => void;
 }
 
-function LoadedCurve({pageMetrics, metric, active, onMoveStart, onMoveKey, ...props}: GroupProps & ChartMoveHandlers & {pageMetrics: string[]; metric: string; active: boolean}) {
+function LoadedCurve({pageMetrics, metric, active, onMoveStart, onMoveKey, onWidthChange, ...props}: GroupProps & ChartMoveHandlers & {
+  pageMetrics: string[]; metric: string; active: boolean; onWidthChange: (metric: string, width: ChartSettings["width"]) => void;
+}) {
   const [settings, setSettings] = useState(() => loadChartSettings(metric));
   const sources = availableSources(props.runs);
   const inputs = settings.aggregation ? selectedSources(sources, settings.aggregation) : [];
@@ -99,6 +101,7 @@ function LoadedCurve({pageMetrics, metric, active, onMoveStart, onMoveKey, ...pr
     state.scope === scope && state.curve.error ? {...emptyCurve, pending: false, error: state.curve.error} : emptyCurve;
   function applySettings(next: ChartSettings) {
     setSettings(next);
+    onWidthChange(metric, next.width);
     const saved = saveChartSettings(metric, next);
     if (saved) window.dispatchEvent(new CustomEvent("et-chart-settings-changed", {detail: metric}));
     return saved;
@@ -129,20 +132,32 @@ function CurvePage({metrics, dragMetric, dragTarget, dragAfter, ...props}: Group
 }) {
   const {ref, visible} = useVisible();
   const [visited, setVisited] = useState(false);
+  const [widths, setWidths] = useState<Record<string, ChartSettings["width"]>>({});
+  useEffect(() => {
+    const changed = (event: Event) => {
+      if (event instanceof CustomEvent && metrics.includes(event.detail)) {
+        setWidths(previous => ({...previous, [event.detail]: loadChartSettings(event.detail).width}));
+      }
+    };
+    window.addEventListener("et-chart-settings-changed", changed);
+    return () => window.removeEventListener("et-chart-settings-changed", changed);
+  }, [metrics]);
   useEffect(() => {if (visible) setVisited(true);}, [visible]);
-  const layout = props.focused || props.columns === 1 ? "grid-cols-1"
-    : props.columns === 5 ? "grid-cols-5" : props.columns === 4 ? "grid-cols-4" : props.columns === 3 ? "grid-cols-3" : "grid-cols-2";
-  return <div ref={ref} className={`grid min-w-0 gap-4 ${layout}`}>
-    {metrics.map(metric => <div key={metric} data-metric-slot={metric} data-drop-position={dragTarget === metric ? dragAfter ? "after" : "before" : undefined}
-      data-drag-source={dragMetric === metric || undefined} className="relative min-w-0 rounded-2xl">
+  return <div ref={ref} className="curve-page grid min-w-0 grid-cols-[repeat(60,minmax(0,1fr))] gap-4">
+    {metrics.map(metric => {
+      const width = Object.hasOwn(widths, metric) ? widths[metric] : loadChartSettings(metric).width;
+      const span = props.focused ? 60 : width ? {quarter: 15, third: 20, half: 30, wide: 60}[width] : 60 / props.columns;
+      return <div key={metric} data-metric-slot={metric} data-chart-width={width} data-drop-position={dragTarget === metric ? dragAfter ? "after" : "before" : undefined}
+      data-drag-source={dragMetric === metric || undefined} className="relative min-w-0 rounded-2xl" style={{gridColumn: `span ${span}`}}>
       {dragTarget === metric && <div aria-hidden data-chart-insertion className={`pointer-events-none absolute z-10 rounded-full bg-primary/80 ${
         props.columns === 1 ? `inset-x-1 h-0.5 ${dragAfter ? "-bottom-[9px]" : "-top-[9px]"}`
           : `inset-y-1 w-0.5 ${dragAfter ? "-right-[9px]" : "-left-[9px]"}`}`} />}
       <div className={`transition-opacity duration-150 motion-reduce:transition-none ${dragMetric === metric ? "opacity-35" : ""}`}>
-        {visited ? <LoadedCurve {...props} metric={metric} pageMetrics={metrics} active={visible} /> :
+        {visited ? <LoadedCurve {...props} metric={metric} pageMetrics={metrics} active={visible}
+          onWidthChange={(metric, width) => setWidths(previous => ({...previous, [metric]: width}))} /> :
           <div style={{minHeight: loadChartSettings(metric).height + 64}} className="canvas-panel rounded-2xl p-3 font-mono text-xs text-muted-foreground">{metric}</div>}
       </div>
-    </div>)}
+    </div>;})}
   </div>;
 }
 

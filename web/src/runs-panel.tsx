@@ -1,8 +1,7 @@
 import {useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode} from "react";
-import {Activity, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LogOut, RefreshCw, Settings2} from "lucide-react";
+import {Activity, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LogOut, RefreshCw} from "lucide-react";
 import {Button} from "@/components/ui/button";
-import {Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle} from "@/components/ui/dialog";
-import {ThemeToggle, useTheme} from "./theme";
+import {ThemeToggle} from "./theme";
 
 const panelStorageKey = "et-runs-panel-v1";
 
@@ -27,7 +26,6 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
   onRefresh: () => void;
   onLogout: () => void;
 }) {
-  const {theme} = useTheme();
   const panel = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(288);
   const [resizing, setResizing] = useState(false);
@@ -35,7 +33,6 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
   const [collapsed, setCollapsed] = useState(saved.collapsed);
   const [expanded, setExpanded] = useState(saved.expanded);
   const [storageError, setStorageError] = useState(saved.storageError);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const drag = useRef<{id: number; x: number; width: number; previous: number} | null>(null);
   const style: CSSProperties & {"--runs-width": string} = {"--runs-width": `${width}px`};
 
@@ -127,30 +124,13 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
         <Button variant="ghost" size="icon" aria-label="Refresh" title="Refresh" onClick={onRefresh}>
           <RefreshCw className={loading ? "animate-spin" : ""} />
         </Button>
-        <Button variant="ghost" size="icon" aria-label="Workspace settings" title="Settings" onClick={() => setSettingsOpen(true)}>
-          <Settings2 />
-        </Button>
+        <ThemeToggle />
+        <Button variant="ghost" size="icon" aria-label="Sign out" title="Sign out" onClick={onLogout}><LogOut /></Button>
       </footer>
       <button type="button" aria-label="Resize Runs panel" title="Drag to resize width. Use Left/Right, or Home to reset."
         aria-description="Drag the right edge to resize width, or use Left and Right. Home resets the width. Escape cancels a drag."
         className="runs-panel-resize" onPointerDown={start} onPointerMove={move}
         onPointerUp={finish} onPointerCancel={cancel} onLostPointerCapture={finish} onKeyDown={keyDown} />
     </aside>
-    <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Workspace settings</DialogTitle>
-          <DialogDescription>Appearance and session controls for this viewer.</DialogDescription>
-        </DialogHeader>
-        <div className="flex items-center justify-between gap-4 border-b pb-3">
-          <div><p className="text-sm font-medium">Theme</p><p className="text-xs text-muted-foreground">{theme === "dark" ? "Dark" : "Light"} appearance</p></div>
-          <ThemeToggle />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1">
-          <span className="text-sm font-medium">Session</span>
-          <Button variant="outline" aria-label="Sign out" onClick={onLogout}><LogOut />Sign out</Button>
-        </div>
-      </DialogContent>
-    </Dialog>
   </>;
 }

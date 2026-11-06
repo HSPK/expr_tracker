@@ -51,6 +51,7 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onOpenAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -65,6 +66,12 @@ function DialogContent({
           className
         )}
         {...props}
+        onOpenAutoFocus={event => {
+          onOpenAutoFocus?.(event)
+          if (event.defaultPrevented) return
+          event.preventDefault()
+          if (event.target instanceof HTMLElement) event.target.focus({preventScroll: true})
+        }}
       >
         {children}
         {showCloseButton && (

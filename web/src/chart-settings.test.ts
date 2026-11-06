@@ -41,7 +41,7 @@ it("validates axis bounds and keeps automatic ranges usable", () => {
 it("stores independent per-metric settings and falls back for corrupt storage", () => {
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", {getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value)});
-  const loss = {...defaultChartSettings, smoothing: 0.8, height: 360};
+  const loss = {...defaultChartSettings, smoothing: 0.8, height: 360, width: "quarter" as const};
   expect(saveChartSettings("train/loss", loss)).toBe(true);
   expect(saveChartSettings("train/reward", {...defaultChartSettings, min: 0, max: 1})).toBe(true);
   expect(loadChartSettings("train/loss")).toEqual(loss);

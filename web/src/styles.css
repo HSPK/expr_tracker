@@ -5,6 +5,11 @@
 
 @custom-variant dark (&:is(.dark *));
 
+.compact-chart-editor {padding: 12px; gap: 10px}
+.compact-chart-editor input:not([type="range"]), .compact-chart-editor [data-slot="select-trigger"] {height: 28px; min-height: 28px; font-size: 12px}
+.compact-chart-editor [data-slot="button"] {height: 28px; font-size: 12px}
+.compact-chart-editor [data-slot="dialog-header"] {gap: 6px}
+
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
@@ -154,6 +159,14 @@
 .runs-panel-resize:hover::after, .runs-panel-resize:focus-visible::after, .runs-panel[data-resizing] .runs-panel-resize::after {opacity: 0.7}
 .runs-panel[data-resizing] {user-select: none}
 .chart-actions {display: flex; flex: none; align-items: center; gap: 0.125rem; opacity: 0; transition: opacity 150ms}
+.curve-page {column-gap: 0; margin-inline: -0.5rem}
+.curve-page > [data-metric-slot] {margin-inline: 0.5rem}
+input::placeholder {color: color-mix(in oklch, var(--foreground) 65%, transparent); opacity: 1}
+.chart-tooltip {box-shadow: none}
+[data-slot="run-tooltip"] {border-radius: var(--radius-lg); box-shadow: none}
+@media (max-width: 679px) {
+  .curve-page > [data-metric-slot] {grid-column: 1 / -1 !important}
+}
 .chart-card:is(:hover, :focus-within, [data-actions-open]) .chart-actions {opacity: 1}
 @media (min-width: 1024px) {
   .run[data-search-match="false"] {display: none}
