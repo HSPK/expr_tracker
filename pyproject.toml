@@ -1,6 +1,6 @@
 [project]
 name = "expr_tracker"
-version = "0.6.0"
+version = "0.6.1"
 description = "Local-first experiment tracking with queryable history and expression-based alerts on your training metrics"
 readme = "README.md"
 license = "MIT"

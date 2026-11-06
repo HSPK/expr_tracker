@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "expr-tracker-native"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
