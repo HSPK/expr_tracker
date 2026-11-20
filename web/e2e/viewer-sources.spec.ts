@@ -7,6 +7,25 @@ let directory: string;
 let address: string;
 const {addAggregationRuns} = setupViewer(fixture => { ({directory, address} = fixture); });
 
+test("adds and compares more than six runs with distinct colors and restores them", async ({page, context}) => {
+  await page.goto(address);
+  for (let i = 0; i < 7; i++) {
+    const root = join(directory, `unlimited-${i}`);
+    await mkdir(root);
+    await writeFile(join(root, "metrics.jsonl"), '{"_step":0,"loss":1}\n');
+    await addRun(page, root);
+  }
+  await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "1,1,1,1,1,1,1");
+  await expect(page.getByRole("button", {name: "Add run directory", exact: true}).first()).toBeEnabled();
+  const before = await (await context.request.get(`${address}/api/workspace`)).json();
+  const colors = before.runs.map((run: {color: string}) => run.color);
+  expect(new Set(colors).size).toBe(7);
+  await page.reload();
+  await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "1,1,1,1,1,1,1");
+  const after = await (await context.request.get(`${address}/api/workspace`)).json();
+  expect(after.runs.map((run: {color: string}) => run.color)).toEqual(colors);
+});
+
 test("hover shows and enlarges each run's nearest actual sample without interpolation", async ({page}) => {
   await page.setViewportSize({width: 1600, height: 1000});
   for (const [name, samples] of [
@@ -27,19 +46,63 @@ test("hover shows and enlarges each run's nearest actual sample without interpol
   const box = (await surface.boundingBox())!;
   const tooltip = chart.getByRole("tooltip");
   for (const [fraction, heading, values] of [
-    [0.05, "Step 0", ["1", "20"]],
+    [0.05, "Step 0", ["1"]],
     [0.35, "Step 4", ["3", "20"]],
     [0.65, "Step 8", ["9", "40"]],
-    [0.95, "Step 10", ["9", "40"]],
+    [0.95, "Step 10", ["9"]],
   ] as const) {
     await surface.hover({position: {x: box.width * fraction, y: box.height / 2}});
     await expect(tooltip).toBeVisible();
     await expect(tooltip.locator(":scope > span")).toHaveText(heading);
-    await expect(tooltip.locator(".font-mono")).toHaveText([...values]);
+    await expect(tooltip.locator(".font-mono:visible")).toHaveText([...values]);
+    const tipBox = (await tooltip.boundingBox())!;
+    expect(tipBox.x >= box.x + box.width || tipBox.x + tipBox.width <= box.x ||
+      tipBox.y >= box.y + box.height || tipBox.y + tipBox.height <= box.y).toBe(true);
   }
   const marker = chart.locator(".u-cursor-pt").first();
   await expect(marker).toBeVisible();
+  await expect(chart.locator(".u-cursor-pt").nth(1)).toBeHidden();
   expect((await marker.boundingBox())!.width).toBeGreaterThanOrEqual(9);
+});
+
+test("hover omits empty and invalid experiments, preserves zero and clears on scroll", async ({page}) => {
+  for (const [name, values] of [["valid-hover", [0, 2]], ["empty-hover", [null, null]]] as const) {
+    const root = join(directory, name);
+    await mkdir(root);
+    await writeFile(join(root, "metrics.jsonl"), values.map((loss, step) => JSON.stringify({_step: step, loss})).join("\n") + "\n");
+  }
+  await page.goto(address);
+  await addRun(page, join(directory, "valid-hover"));
+  await addRun(page, join(directory, "empty-hover"));
+  const chart = page.locator('[data-metric="loss"]');
+  await expect(page.getByLabel("Loading loss", {exact: true})).toHaveCount(0);
+  const tooltip = await hoverChart(chart, 0.05);
+  await expect(tooltip.locator(".font-mono:visible")).toHaveText(["0"]);
+  await expect(tooltip.getByText("empty-hover", {exact: true})).toBeHidden();
+  await tooltip.hover();
+  await page.waitForTimeout(200);
+  await expect(tooltip).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+  await expect(tooltip).toBeHidden();
+  await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
+  const dialog = page.getByRole("dialog", {name: "Edit chart"});
+  await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
+  await page.getByRole("option", {name: "Overlay", exact: true}).click();
+  await dialog.getByLabel("Source pattern", {exact: true}).fill("*");
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await hoverChart(chart, 0.05);
+  await expect(tooltip.locator(".font-mono:visible")).toHaveText(["0"]);
+  await expect(tooltip.getByText("empty-hover", {exact: true})).toBeHidden();
+  await page.setViewportSize({width: 390, height: 800});
+  await hoverChart(chart, 0.05);
+  const plotBox = (await chart.locator(".u-over").boundingBox())!;
+  const tipBox = (await tooltip.boundingBox())!;
+  expect(tipBox.y >= plotBox.y + plotBox.height || tipBox.y + tipBox.height <= plotBox.y).toBe(true);
+  expect(tipBox.x).toBeGreaterThanOrEqual(0);
+  expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(390);
+  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(800);
+  await page.getByRole("checkbox", {name: "valid-hover", exact: true}).uncheck();
+  await expect(tooltip).toBeHidden();
 });
 
 test("combines the same metric across wildcard sources independently per run", async ({page}) => {
@@ -56,7 +119,7 @@ test("combines the same metric across wildcard sources independently per run", a
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(dialog.getByRole("alert")).toContainText("No selected sources match");
   await dialog.getByLabel("Source pattern", {exact: true}).fill("rollout-*");
-  await expect(dialog).toContainText("8 sources matched");
+  await expect(dialog.getByRole("checkbox", {checked: true})).toHaveCount(8);
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-aggregation", "sum");
   await expect(chart).toHaveAttribute("data-series-points", "3,3");
@@ -290,7 +353,6 @@ test("resizes chart settings without overflow and paginates long source choices"
   await dialog.getByRole("button", {name: "Next source choices", exact: true}).click();
   await dialog.getByRole("button", {name: "Next source choices", exact: true}).click();
   await dialog.getByRole("checkbox", {name: `Include source ${sources[17]}`, exact: true}).check();
-  await expect(dialog).toContainText("2 sources selected");
   await dialog.getByLabel("Filter available sources", {exact: true}).fill("rollout-17-");
   await expect(dialog.getByRole("checkbox", {name: `Include source ${sources[17]}`, exact: true})).toBeChecked();
   await expect(dialog.getByRole("group", {name: "Sources to combine", exact: true}).getByRole("checkbox")).toHaveCount(1);
@@ -299,7 +361,7 @@ test("resizes chart settings without overflow and paginates long source choices"
   await expect(dialog.getByRole("checkbox", {name: `Include source ${sources[0]}`, exact: true})).toBeChecked();
   await dialog.getByLabel("Filter available sources", {exact: true}).fill("rollout-17-");
   await dialog.getByLabel("Source pattern", {exact: true}).fill("rollout-0*");
-  await expect(dialog).toContainText("10 sources matched");
+  await expect(dialog.getByRole("checkbox", {checked: true})).toHaveCount(8);
   await expect(dialog.getByRole("group", {name: "Sources to combine", exact: true}).getByRole("checkbox")).toHaveCount(8);
   await expectSettingsFit(dialog);
   await page.setViewportSize({width: 768, height: 768});
@@ -336,12 +398,13 @@ test("keeps mobile settings reachable and removes dialog and sheet backdrop blur
   await expect(chart).toHaveAttribute("data-aggregation", "overlay");
   await expect(chart).toHaveAttribute("data-smoothing", "0.5");
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
+  await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCSS("backdrop-filter", "none");
   await page.getByRole("dialog").getByRole("button", {name: "Cancel", exact: true}).click();
   await page.getByRole("button", {name: "Run and metric controls", exact: true}).click();
   await page.getByRole("button", {name: "Details for settings-mobile-1", exact: true}).click();
   await expect(page.getByRole("dialog", {name: "settings-mobile-1", exact: true})).toBeVisible();
-  await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCSS("backdrop-filter", "none");
+  await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCSS("backdrop-filter", "none");
 });
 
 test("supports section column counts and per-run relative time alignment", async ({page}) => {

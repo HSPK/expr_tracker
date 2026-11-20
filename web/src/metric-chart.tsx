@@ -1,6 +1,6 @@
 import {Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent} from "react";
 import uPlot from "uplot";
-import {GripVertical, Maximize2, Minimize2, Pin, PinOff, Settings2} from "lucide-react";
+import {Download, GripVertical, Maximize2, Minimize2, Pin, PinOff, Settings2} from "lucide-react";
 import {nearestIndex, type ChartAxis, type Run} from "./api";
 import type {CurveSnapshot} from "./curve-data";
 import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
@@ -12,6 +12,9 @@ import {chartRange, logTicks, type ChartSettings} from "./chart-settings";
 import {ChartSettingsDialog} from "./chart-settings-dialog";
 import {exportChartPng} from "./chart-export";
 import {aggregationLabels, selectedSources, selectionError, sourceLabel} from "./source-aggregation";
+import {ContextActions} from "./action-menu";
+import {legendEntries} from "./group-appearance";
+import {hoverIndex, tooltipPlacement} from "./chart-hover";
 
 const axisNumber = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 4});
 const metricNumber = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 6});
@@ -23,6 +26,9 @@ const runDashes = [[], [6, 3], [2, 3], [8, 3, 2, 3], [10, 4], [4, 2, 1, 2]];
 export interface WorkspaceRun extends Run {
   color: string;
   source: string;
+  alias?: string;
+  groupId?: string;
+  legendGroup?: {id: string; label: string};
 }
 
 export function MetricChart({metric, sources, axis, runs, curve, expanded, onExpand, pinned, onPin, onMoveStart, onMoveKey, active, settings, onSettings}: {
@@ -42,13 +48,16 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
   onSettings: (settings: ChartSettings) => boolean;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportError, setExportError] = useState("");
   const inputs = settings.aggregation ? selectedSources(sources, settings.aggregation) : [];
   const inputKey = JSON.stringify(inputs);
   const overlay = settings.aggregation?.mode === "overlay" && !selectionError(inputs);
   const displayed = useMemo(() => runs.flatMap((run, runIndex) => overlay ? inputs.map((input, index) => ({
     ...run, id: JSON.stringify([run.id, input]), name: `${run.name} · ${sourceLabel(input)}`,
-    color: sourceColors[index % sourceColors.length], dash: runDashes[runIndex % runDashes.length],
+    color: run.legendGroup ? run.color : sourceColors[index % sourceColors.length], dash: runDashes[runIndex % runDashes.length],
   })) : [{...run, dash: []}]), [runs, overlay, inputKey]);
+  const legend = useMemo(() => legendEntries(overlay
+    ? runs.map((run, index) => ({...run, dash: runDashes[index % runDashes.length]})) : displayed), [runs, displayed, overlay]);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const {theme} = useTheme();
@@ -64,6 +73,12 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
   const labels = useRef<(HTMLSpanElement | null)[]>([]);
   const hoverFrame = useRef<number | undefined>(undefined);
   const hover = useRef<{x: number; left: number; top: number} | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hideTooltip = () => {
+    clearTimeout(hideTimer.current);
+    hover.current = null;
+    if (tooltip.current) tooltip.current.hidden = true;
+  };
   const plot = useRef<uPlot | null>(null);
   const draw = useRef<() => void>(() => {});
   const renderNow = useRef<() => void>(() => {});
@@ -78,28 +93,37 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
     if (position.current) position.current.textContent = x === undefined ? "No data" :
       (axis === "step" ? `Step ${x}` : axis === "relative" ? `Elapsed ${formatElapsed(x)}` : new Date(x * 1000).toLocaleTimeString()) +
         (settingsRef.current.smoothing ? ` · EMA ${settingsRef.current.smoothing}` : "");
-    labels.current.forEach((label, index) => {
+    const valid = displayed.map((_, index) => {
       const series = current.series[index];
-      const values = series?.[1];
-      const at = series ? nearestIndex(series[0], hover.current!.x) : null;
-      const value = at == null ? undefined : values?.[at];
+      const at = x === undefined ? null : hoverIndex(series, x, hover.current!.x);
+      const value = at == null ? undefined : series?.[1][at];
+      const label = labels.current[index];
       if (label) label.textContent = value == null ? "—" : metricNumber.format(value);
+      if (!overlay && label?.parentElement) label.parentElement.hidden = at === null;
+      return at !== null;
     });
+    if (!valid.some(Boolean)) {tip.hidden = true; return;}
+    if (overlay) {
+      const visibleRuns = runs.map((_, index) => valid.slice(index * inputs.length, (index + 1) * inputs.length).some(Boolean));
+      const visibleSources = inputs.map((_, index) => runs.some((_, run) => valid[run * inputs.length + index]));
+      tip.querySelectorAll<HTMLElement>("[data-tooltip-run], [data-tooltip-source]").forEach(element => {
+        element.hidden = (element.dataset.tooltipRun !== undefined && !visibleRuns[Number(element.dataset.tooltipRun)]) ||
+          (element.dataset.tooltipSource !== undefined && !visibleSources[Number(element.dataset.tooltipSource)]);
+      });
+      const grid = tip.querySelector<HTMLElement>("[data-tooltip-grid]")!;
+      grid.style.gridTemplateColumns = `minmax(5rem, 1fr) repeat(${visibleRuns.filter(Boolean).length}, minmax(3.5rem, auto))`;
+    }
     tip.hidden = false;
-    const width = surface.current?.clientWidth ?? 0;
-    const bounds = surface.current?.getBoundingClientRect();
-    const surfaceTop = bounds?.top ?? 0;
-    const surfaceLeft = bounds?.left ?? 0;
-    const availableRight = overlay ? window.innerWidth - surfaceLeft : width;
-    const availableBottom = overlay ? window.innerHeight - surfaceTop : settingsRef.current.height;
-    const left = hover.current.left + 12 + tip.offsetWidth <= availableRight - 8
-      ? hover.current.left + 12 : hover.current.left - tip.offsetWidth - 12;
-    const top = hover.current.top + 12 + tip.offsetHeight <= availableBottom - 8
-      ? hover.current.top + 12 : hover.current.top - tip.offsetHeight - 12;
-    tip.style.left = `${Math.max(overlay ? 8 - surfaceLeft : 8, Math.min(left, availableRight - tip.offsetWidth - 8))}px`;
-    const minimumTop = overlay ? 8 - surfaceTop : 8;
-    const maximumTop = availableBottom - tip.offsetHeight - 8;
-    tip.style.top = `${Math.max(minimumTop, Math.min(top, maximumTop))}px`;
+    const bounds = surface.current!.getBoundingClientRect();
+    tip.style.maxWidth = `${Math.min(overlay ? 640 : 320, window.innerWidth - 16)}px`;
+    tip.style.maxHeight = `${window.innerHeight - 16}px`;
+    const placement = tooltipPlacement(bounds, {width: window.innerWidth, height: window.innerHeight},
+      {width: tip.offsetWidth, height: tip.offsetHeight},
+      {left: bounds.left + hover.current.left, top: bounds.top + hover.current.top});
+    tip.style.maxWidth = `${Math.min(overlay ? 640 : 320, placement.maxWidth)}px`;
+    tip.style.maxHeight = `${placement.maxHeight}px`;
+    tip.style.left = `${Math.max(8, Math.min(placement.left, window.innerWidth - tip.offsetWidth - 8))}px`;
+    tip.style.top = `${Math.max(8, Math.min(placement.top, window.innerHeight - tip.offsetHeight - 8))}px`;
   };
   // uPlot supports faceted typed arrays at runtime but types its data as aligned.
   const data = useMemo(() => [null, ...displayed.map((_, index) => curve.series[index] ?? [new Float64Array(), new Float64Array()])] as unknown as uPlot.AlignedData, [curve.series, displayed]);
@@ -142,9 +166,11 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       }],
       cursor: {points: {size: 9, width: 2, stroke: () => themeRef.current === "dark" ? "#181b21" : "#ffffff"},
         dataIdx: (chart, index) => {
-        const xs = curveRef.current.series[index - 1]?.[0];
+        const current = curveRef.current;
+        const x = chart.posToVal(chart.cursor.left ?? -1, "x");
+        const at = nearestIndex(current.x, x);
         // Faceted plots do not pass a cursor x value to dataIdx.
-        return xs ? nearestIndex(xs, chart.posToVal(chart.cursor.left ?? -1, "x")) : null;
+        return at === null ? null : hoverIndex(current.series[index - 1], current.x[at], x);
       }},
       scales: {x: {time: axis === "time"}, y: {distr: settings.scale === "log" ? 3 : 1,
         range: () => chartRange(...curveRef.current.yBounds, settingsRef.current)}},
@@ -213,7 +239,14 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
         }
       }], setCursor: [chart => {
         if (!activeRef.current) return;
-        hover.current = (chart.cursor.left ?? -1) < 0 || (chart.cursor.top ?? -1) < 0 ? null : {
+        clearTimeout(hideTimer.current);
+        if ((chart.cursor.left ?? -1) < 0 || (chart.cursor.top ?? -1) < 0) {
+          hideTimer.current = setTimeout(() => {
+            if (!tooltip.current?.matches(":hover")) hideTooltip();
+          }, 150);
+          return;
+        }
+        hover.current = {
           x: chart.posToVal(chart.cursor.left!, "x"),
           left: chart.over.offsetLeft + chart.cursor.left!,
           top: chart.over.offsetTop + (chart.cursor.top ?? 0),
@@ -258,12 +291,26 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       cancelPlot(chart);
       if (hoverFrame.current !== undefined) cancelAnimationFrame(hoverFrame.current);
       hoverFrame.current = undefined;
+      hideTooltip();
       chart.destroy();
       plot.current = null;
       draw.current = () => {};
       renderNow.current = () => {};
     };
   }, [metric, axis, seriesKey, settings.scale]);
+
+  useEffect(() => {
+    const onScroll = (event: Event) => {
+      if (!(event.target instanceof Node) || !tooltip.current?.contains(event.target)) hideTooltip();
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", hideTooltip);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", hideTooltip);
+      clearTimeout(hideTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!active) hover.current = null;
@@ -277,11 +324,17 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
     renderNow.current();
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     if (!plot.current) throw new Error("Chart is no longer available");
-    await exportChartPng(plot.current, metric, displayed, themeRef.current, settingsRef.current);
+    await exportChartPng(plot.current, metric, legendEntries(displayed), themeRef.current, settingsRef.current);
   }
 
   const nonfinite = curve.nonfinite;
-  return <><Card className={`canvas-panel chart-card min-w-0 gap-1 rounded-2xl py-1.5 ring-0 ${overlay ? "overflow-visible" : ""}`} data-metric={metric} data-plot-points={curve.x.length}
+  return <><ContextActions actions={[
+    {label: "Chart settings", icon: <Settings2 />, onSelect: () => setSettingsOpen(true)},
+    {label: pinned ? "Unpin chart" : "Pin chart", icon: pinned ? <PinOff /> : <Pin />, onSelect: onPin},
+    {label: expanded ? "Collapse chart" : "Expand chart", icon: expanded ? <Minimize2 /> : <Maximize2 />, onSelect: onExpand},
+    {label: "Export PNG", icon: <Download />, disabled: curve.pending || !curve.counts.some(count => count > 0),
+      onSelect: () => {setExportError(""); void exportPng().catch(error => setExportError(String(error)));}},
+  ]}><Card className={`canvas-panel chart-card min-w-0 gap-1 rounded-2xl py-1.5 ring-0 ${overlay ? "overflow-visible" : ""}`} data-metric={metric} data-plot-points={curve.x.length}
     data-refreshing={active && curve.pending || undefined} aria-busy={active && curve.pending}
     data-actions-open={settingsOpen || undefined}
     data-series-points={curve.counts.join(",")} data-y-scale={settings.scale} data-smoothing={settings.smoothing} data-points={settings.points}
@@ -299,56 +352,56 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       <div className="chart-actions">
       <Button variant={pinned ? "secondary" : "ghost"} size="icon-xs" aria-label={`${pinned ? "Unpin" : "Pin"} ${metric}`}
         aria-pressed={pinned} onClick={onPin}>{pinned ? <PinOff /> : <Pin />}</Button>
-      <Button variant="ghost" size="icon-xs" aria-label={`Settings for ${metric}`} onClick={() => setSettingsOpen(true)}><Settings2 /></Button>
+      <Button variant="ghost" size="icon-xs" aria-label={`Settings for ${metric}`}
+        title={settings.aggregation ? `${aggregationLabels[settings.aggregation.mode]} · ${inputs.length} sources` : undefined}
+        onClick={() => setSettingsOpen(true)}><Settings2 /></Button>
       <Button variant="ghost" size="icon-xs" aria-label={`${expanded ? "Collapse" : "Expand"} ${metric}`} onClick={onExpand}>
         {expanded ? <Minimize2 /> : <Maximize2 />}
       </Button>
       </div>
     </CardHeader>
     <CardContent className="min-w-0 px-2">
-      {settings.aggregation && <p className="mb-1 px-2 text-[11px] text-muted-foreground">
-        {aggregationLabels[settings.aggregation.mode]} · {inputs.length} sources
-      </p>}
       <div className="mb-1 flex max-h-24 flex-wrap justify-center gap-x-3 gap-y-1 overflow-y-auto px-1" aria-label={`${metric} legend`}>
         {overlay ? <>
           <div className="flex w-full flex-wrap justify-center gap-x-3 gap-y-1">
-            {runs.map((run, index) => <span key={run.id} data-legend-run className="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span className="w-3 shrink-0" style={{borderTop: `2px ${runDashes[index % runDashes.length].length ? "dashed" : "solid"} currentColor`}} />
-              <span className="truncate" title={run.root}>{run.name}</span>
+            {legend.map(run => <span key={run.id} data-legend-run className="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="w-3 shrink-0" style={{borderTop: `2px ${run.dash.length ? "dashed" : "solid"} ${run.legendGroup ? runColor(run.color, theme) : "currentColor"}`}} />
+              <span className="truncate" title={run.legendGroup?.label ?? run.root}>{run.name}</span>
             </span>)}
           </div>
-          <div className="flex w-full flex-wrap justify-center gap-x-3 gap-y-1">
+          {runs.some(run => !run.legendGroup) && <div className="flex w-full flex-wrap justify-center gap-x-3 gap-y-1">
             {inputs.map((input, index) => <span key={input} data-legend-source className="flex min-w-0 max-w-full items-center gap-1 text-[11px] text-muted-foreground">
               <span className="size-1.5 shrink-0 rounded-full" style={{backgroundColor: runColor(sourceColors[index % sourceColors.length], theme)}} />
               <span className="truncate" title={input}>{sourceLabel(input)}</span>
             </span>)}
-          </div>
-        </> : displayed.map(run => <div key={run.id} className="flex min-w-0 max-w-full items-center gap-1.5 text-xs">
+          </div>}
+        </> : legend.map(run => <div key={run.id} className="flex min-w-0 max-w-full items-center gap-1.5 text-xs">
           <span className="size-2 shrink-0 rounded-full" style={{backgroundColor: runColor(run.color, theme)}} />
-          <span className="truncate text-muted-foreground" title={run.root}>{run.name}</span>
+          <span className="truncate text-muted-foreground" title={run.legendGroup?.label ?? run.root}>{run.name}</span>
         </div>)}
       </div>
       <div className="relative">
         <div ref={surface} role="img" aria-label={`${metric} comparison chart`} className="min-w-0 overflow-hidden" />
         <div ref={tooltip} role="tooltip" aria-label={`${metric} values`} hidden
-          className={`chart-tooltip pointer-events-none absolute z-20 max-h-[calc(100dvh-1rem)] w-max min-w-40 overflow-auto rounded-md border border-border bg-card text-card-foreground shadow-none ${overlay ? "max-w-[calc(100vw-1rem)]" : "max-w-[calc(100%-1rem)]"}`}>
+          onPointerEnter={() => clearTimeout(hideTimer.current)} onPointerLeave={hideTooltip}
+          className="chart-tooltip fixed z-40 w-max min-w-0 overflow-auto overscroll-contain rounded-md border border-border bg-card text-card-foreground shadow-none">
           <span ref={position} className="block border-b border-border/60 px-2.5 py-1.5 text-[11px] leading-4 tabular-nums text-muted-foreground" />
-          <div className="grid items-center gap-x-3 gap-y-1.5 px-2.5 py-2 text-xs"
+          <div data-tooltip-grid className="grid items-center gap-x-3 gap-y-1.5 px-2.5 py-2 text-xs"
             style={overlay ? {gridTemplateColumns: `minmax(5rem, 1fr) repeat(${runs.length}, minmax(3.5rem, auto))`} : undefined}>
           {overlay ? <>
             <span className="text-[11px] text-muted-foreground">Source</span>
-            {runs.map(run => <span key={run.id} className="min-w-0 truncate text-right text-[11px] text-muted-foreground" title={run.name}>{run.name}</span>)}
+            {runs.map((run, index) => <span key={run.id} data-tooltip-run={index} className="min-w-0 truncate text-right text-[11px] text-muted-foreground" title={run.name}>{run.name}</span>)}
             {inputs.map((input, sourceIndex) => <Fragment key={input}>
-              <span className="flex min-w-0 items-center gap-1.5">
+              <span data-tooltip-source={sourceIndex} className="flex min-w-0 items-center gap-1.5">
                 <span className="size-1.5 shrink-0 rounded-full" style={{backgroundColor: runColor(sourceColors[sourceIndex % sourceColors.length], theme)}} />
                 <span className="truncate" title={input}>{sourceLabel(input)}</span>
               </span>
-              {runs.map((run, runIndex) => <span key={run.id} className="text-right font-mono tabular-nums"
+              {runs.map((run, runIndex) => <span key={run.id} data-tooltip-run={runIndex} data-tooltip-source={sourceIndex} className="text-right font-mono tabular-nums"
                 ref={element => {labels.current[runIndex * inputs.length + sourceIndex] = element;}} />)}
             </Fragment>)}
           </> : displayed.map((run, index) => <div key={run.id} className="flex min-w-0 items-center gap-2">
             <span className="size-1.5 shrink-0 rounded-full" style={{backgroundColor: runColor(run.color, theme)}} />
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{run.name}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={run.name}>{run.name}</span>
             <span ref={element => {labels.current[index] = element;}} className="pl-3 font-mono tabular-nums" />
           </div>)}
           </div>
@@ -356,7 +409,8 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       </div>
       {nonfinite > 0 && <p className="mt-1 px-1 text-xs text-muted-foreground">{nonfinite} non-finite observations skipped.</p>}
     </CardContent>
-  </Card>
+    {exportError && <p role="alert" className="px-3 text-xs text-destructive">{exportError}</p>}
+  </Card></ContextActions>
     {settingsOpen && <ChartSettingsDialog metric={metric} sources={sources} settings={settings} onApply={onSettings}
       onClose={() => setSettingsOpen(false)} onExport={exportPng} canExport={!curve.pending && curve.counts.some(count => count > 0)} />}
   </>;

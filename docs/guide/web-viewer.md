@@ -19,7 +19,7 @@ Login is remembered for 30 days, including browser and server restarts.
 **Sign out** revokes the session and clears its cookie. Scripted clients can still use HTTP Basic
 with username `et` and the startup key. Previously added runs are restored after login.
 `--root` sets the directory picker's initial location until a shared location is saved. Use `--port` to
-choose another local port. Add up to six runs to the workspace and use their
+choose another local port. Add runs to the workspace without a fixed count limit and use their
 checkboxes to compare them. Removing a run from the sidebar only removes it
 from the workspace, not from disk. Each run has its own stream/rank selector;
 sources are never silently merged.
@@ -34,7 +34,7 @@ explicitly rather than silently rotating the key. `ET_VIEWER_INITIAL_KEY` can
 seed a new state file when migrating an existing key; it never replaces a saved
 key. To rotate credentials, stop the server and replace its authentication state.
 
-Click **Add run** in the sidebar to browse directories on the server, move up to a
+Hover over or click **+** in the sidebar and choose **Add experiment** to browse directories on the server, move up to a
 parent directory, or enter a server path and press **Go**. Choose the directory
 containing a single run's metric/span JSONL files and press **Add run**.
 Only that directory's logs are loaded: subdirectories are never scanned for runs.
@@ -46,11 +46,66 @@ not necessarily the directory basename. The viewer prefers `config.json`, then
 read is size-limited and cached until the chosen config changes; missing or
 invalid identity metadata falls back to directory names. Saved workspace entries
 refresh their display names automatically.
+Use **Rename alias** from an experiment's right-click or **…** menu to set a
+display name without changing its directory, logs, or original experiment name.
+An empty alias restores the original name. Aliases appear in legends and exports
+and are saved in the shared workspace. **Info** opens a centered dialog containing
+the path, original name when aliased, config, summary, records, and spans.
+
+New experiments receive an unused color, including after the preset palette is
+exhausted; existing experiment and group colors are left unchanged. Hover a run
+and click its palette button, or use **Change color** in its context menu, to
+choose a preset immediately or apply a custom color. Changes persist in the
+shared workspace. For members using a unified group style, this opens group
+settings instead; those settings also include preset colors.
+
+Choose **Add experiment group** from **+** to create a single-level group.
+An experiment belongs to at most one group. Use **Move to group** to organize
+existing experiments, or add an experiment from a group's menu to place it there
+directly. A group's checkbox shows or hides all members; a mixed state means
+only some are selected. Members can still be toggled individually. Collapsing a
+group only folds its list and does not hide its curves. **Dissolve group** keeps
+all experiments and their selection, returning them to the top-level list without
+an extra heading. Group headers use the same compact rows and spacing as
+experiments; action buttons appear on hover or keyboard focus (always on touch).
+
+Open **Group settings** from the group's settings button or right-click menu to
+enable **Use group color and label**. The chosen color applies to all member
+curves, and charts and PNG exports show one legend entry with the group label.
+This only changes presentation: member trajectories remain separate and their
+individual names and values remain visible in hover details. Disabling the
+setting restores each experiment's own color and name. These settings are shared
+and persisted with the workspace.
+
+Right-click experiments, group headers, chart cards, or the empty experiment
+list for contextual actions. Charts provide settings, pin/unpin, expand/collapse,
+and PNG export. Visible **…** menus expose experiment and group actions on touch
+devices and with a keyboard. Inputs, selected text, and config text retain the
+browser's native context menu.
 The directory path is shown in the picker's editable path field.
 This is not a browser upload picker: with SSH forwarding, paths
 refer to the remote training host, not your laptop. Relative paths are resolved
 against the startup `--root`; absolute paths can select any directory accessible
 to the server process, including directories outside the startup root.
+
+Azure Blob Storage paths use `az://account/container/path`. Run `az login` on
+the viewer host with an identity that can list and read the container's blobs
+(for example, Storage Blob Data Reader), then enter the Azure path and press
+**Go**, or start with `et serve --root az://account/container/path`.
+This uses Azure public-cloud Blob endpoints; SAS URLs and sovereign-cloud
+endpoints are not supported. Credentials stay on the server.
+
+Azure reads bypass BlobFuse. Each refresh lists remote blobs and checks ETags;
+unchanged files reuse private temporary snapshots, while changed files are
+downloaded in full with an ETag precondition. Rotated JSONL segments are included.
+Failed downloads report an error rather than displaying a stale snapshot as fresh.
+This avoids BlobFuse's read-cache delay, but cannot expose writes that the training
+process has not yet uploaded. Large changing logs incur download and reindexing
+costs; adding many simultaneous runs also increases browser and server work.
+Different Azure experiments refresh independently. Authentication and HTTP
+connections are reused, and segment directories are queried only when present
+in the parent listing. Requests for the same experiment serialize snapshot
+updates so downloads and snapshot replacement cannot race.
 
 Added runs, their selected sources, colors, checkbox states, and the picker's
 last added directory are saved on the server, alongside its private authentication
@@ -86,9 +141,10 @@ settings contains theme switching and sign out. On desktop, drag the panel's
 right edge to resize its width without changing its height. The focused edge
 also accepts Left/Right (Shift for larger changes), Home to reset, and Escape to cancel a drag.
 The button beside **Experiment tracker** collapses the desktop panel into a narrow
-rail. The application icon becomes the expand button, followed by Add and each
-run's colored checkbox; hover or focus a checkbox to see its run name.
-The rail shows all runs even when the expanded list is filtered, and keeps Live,
+rail. The application icon becomes the expand button, followed by Add, one checkbox
+per experiment group, and each ungrouped experiment's colored checkbox. Group
+members are not repeated in the rail; hover or focus a checkbox to see its name.
+The rail ignores the expanded list's search filter and keeps Live,
 Refresh, and Settings available. Expand again to restore the previous width and
 search without changing selection or reloading charts.
 Desktop collapse and mobile management expansion are saved independently in this
@@ -127,6 +183,11 @@ Each uPlot chart overlays the selected runs with consistent colors, with its
 legend centered above the plot. Values and the hovered step/time appear only in
 that chart's hover tooltip; cursors are not synchronized across charts.
 Each series shows its actual nearest sample, never an interpolated value.
+Experiments with no finite value, or whose sampled range does not include the
+hovered step/time, are omitted. Overlay comparisons also omit empty experiment
+columns and source rows. Tooltips prefer space outside the plot and stay within
+the viewport; large comparisons can be scrolled by moving the pointer into the
+tooltip. If the plot fills the viewport, a compact, scrollable fallback is used.
 Ties choose the left sample. The matched sample is highlighted with a larger
 marker, and the tooltip heading snaps to an actual sampled step/time.
 Use **Step**, **Wall time**, or **Relative time** to change alignment.
@@ -232,8 +293,9 @@ There is no workspace-wide metric limit. A Web Worker streams history over
 off the UI thread. Transferable `Float64Array` buffers move to uPlot's shared-axis,
 per-series data mode without cloning thousands of boxed numbers on the UI thread.
 Queries contain only metrics on the current section page (up to 20 with four
-columns and five rows) and share two concurrent
-streams. Each native chunk contains at most 256 points, with a bounded two-chunk
+columns and five rows) and share up to six concurrent streams across independent
+data sources. Metric pages for the same source queue behind its active stream
+instead of occupying the other sources' slots. Each native chunk contains at most 256 points, with a bounded two-chunk
 channel providing backpressure. Disconnecting cancels the scan.
 
 Each query requests 10,000 points: ranges up to that size retain every source
@@ -280,10 +342,11 @@ and disappears when the viewer exits. Initial indexing of large runs can take ti
 Malformed records are skipped with a visible count; file/query failures are
 reported rather than shown as an empty successful result.
 
-Up to 32 indexes are cached. Queries of different already indexed logs can run
-concurrently; each individual log's refresh and query remain serialized.
-Creating/rebuilding an index or evicting a cached index can still wait for active
-queries, and a queued cache update can delay new queries. Concurrent comparisons
+Up to 32 indexes are cached. Different logs can load, index, and query
+concurrently, including their first load; each individual log's refresh and query
+remain serialized. Active entries are pinned while idle entries can be evicted
+without waiting for other queries. A new source waits only when all 32 entries
+are in use; requests for existing entries can still proceed. Concurrent comparisons
 can use more memory even though the index count stays bounded. Limiting chart
 points limits response size, not the number of source rows scanned.
 

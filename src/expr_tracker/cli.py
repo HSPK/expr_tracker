@@ -30,8 +30,8 @@ def main():
 @click.option(
     "--root",
     required=True,
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Starting directory for the picker; runs must be added manually in the UI.",
+    type=str,
+    help="Starting local directory or az://account/container/path for the picker.",
 )
 @click.option("--host", default="0.0.0.0", show_default=True, help="Listen IP.")
 @click.option("--port", default=9110, type=click.IntRange(1, 65535), show_default=True)
@@ -40,7 +40,7 @@ def main():
     type=click.Path(dir_okay=False, path_type=Path),
     help="Private authentication state file; defaults to the user state directory.",
 )
-def serve(root: Path, host: str, port: int, auth_file: Path | None):
+def serve(root: str, host: str, port: int, auth_file: Path | None):
     """View JSONL experiments with a persistent access key and remembered login."""
     from . import _native
 

@@ -7,6 +7,20 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub(super) fn initial_root(root: PathBuf) -> pyo3::PyResult<PathBuf> {
+    if let Some(location) = super::azure::Location::from_path(&root)
+        .map_err(|error| super::PyValueError::new_err(error.1))?
+    {
+        return Ok(PathBuf::from(location.uri()));
+    }
+    let root = root.canonicalize()
+        .map_err(|error| super::PyOSError::new_err(error.to_string()))?;
+    if !root.is_dir() {
+        return Err(super::PyValueError::new_err("root must be a directory"));
+    }
+    Ok(root)
+}
+
 #[derive(Deserialize)]
 pub(super) struct RootQuery {
     pub root: Option<String>,
@@ -18,16 +32,16 @@ pub(super) struct BrowseQuery {
 }
 
 #[derive(Serialize)]
-struct Directory {
-    name: String,
-    path: String,
+pub(super) struct Directory {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Serialize)]
 pub(super) struct Listing {
-    path: String,
-    parent: Option<String>,
-    directories: Vec<Directory>,
+    pub path: String,
+    pub parent: Option<String>,
+    pub directories: Vec<Directory>,
 }
 
 fn path_text(path: &std::path::Path) -> Result<String> {
@@ -47,6 +61,10 @@ fn directory_error(error: io::Error) -> Error {
 
 impl Viewer {
     pub(super) fn resolve_root(&self, wanted: Option<&str>) -> Result<PathBuf> {
+        let candidate = wanted.map(PathBuf::from).unwrap_or_else(|| self.root.clone());
+        if let Some(location) = super::azure::Location::from_path(&candidate)? {
+            return Ok(PathBuf::from(location.uri()));
+        }
         let path = match wanted {
             None => self.root.clone(),
             Some("") => return Err(invalid("Directory path must not be empty")),
@@ -61,6 +79,9 @@ impl Viewer {
 
     fn browse(&self, wanted: Option<&str>) -> Result<Listing> {
         let path = self.resolve_root(wanted)?;
+        if let Some(location) = super::azure::Location::from_path(&path)? {
+            return self.azure.browse(&location);
+        }
         let mut directories = Vec::new();
         for (at, entry) in path.read_dir().map_err(directory_error)?.enumerate() {
             if at >= 10_000 {

@@ -50,7 +50,7 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
     finally {setExporting(false);}
   }
   const sourceControls = <fieldset className={`min-w-0 space-y-2 ${draft.aggregation ? "" : "border-b pb-2"}`}>
-          <legend className="mb-2 text-xs font-medium">Sources</legend>
+          <legend className="sr-only">Sources</legend>
           <Select value={draft.aggregation?.mode ?? "single"} onValueChange={value => {
             if (value === "single") {
               setDraft({...draft, aggregation: undefined}); setPanel("sources"); setSourcePage(0); setSourceFilter("");
@@ -74,10 +74,6 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
                   setSourcePage(0);
                 }} />
             </label>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              Combine this metric across sources within each run. Use * or ? to match source names, or choose below.
-              Align by step, ignoring missing values. No interpolation or zero fill.
-            </p>
             {!automatic && <Input aria-label="Filter available sources" placeholder="Filter source names" value={sourceFilter}
               onChange={event => {setSourceFilter(event.target.value); setSourcePage(0);}} />}
             <div className="grid min-w-0 grid-cols-2 gap-0.5 rounded-md border p-1" role="group" aria-label="Sources to combine">
@@ -100,11 +96,10 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
                   onClick={() => setSourcePage(page + 1)}><ChevronRight /></Button>
               </div>
             </nav>}
-            <p className="text-[11px] text-muted-foreground">{matches.length} sources {automatic ? "matched" : "selected"} · maximum 128</p>
           </>}
         </fieldset>;
   const appearanceControls = <fieldset className="min-w-0 space-y-2">
-        <legend className="mb-2 text-xs font-medium">Appearance</legend>
+        <legend className="sr-only">Appearance</legend>
         <div className="space-y-2">
           <label htmlFor="chart-ema" className="text-xs font-medium">Smoothing · EMA</label>
           <div className="flex items-center gap-3">
@@ -147,7 +142,7 @@ export function ChartSettingsDialog({metric, sources, settings, onApply, onClose
   return <Dialog open onOpenChange={open => {if (!open) onClose();}}>
     <DialogContent className={`compact-chart-editor min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-md ${draft.aggregation ? "md:max-w-[min(44rem,calc(100vw-2rem))]" : ""}`}>
       <DialogHeader className="min-w-0"><DialogTitle>Edit chart</DialogTitle>
-        <DialogDescription className="truncate font-mono text-xs" title={metric}>{metric}</DialogDescription></DialogHeader>
+        <DialogDescription className="sr-only">{metric}</DialogDescription></DialogHeader>
       <form onSubmit={event => {event.preventDefault(); apply();}} className="min-w-0 space-y-2">
         {draft.aggregation ? <Tabs value={panel} onValueChange={setPanel} className="min-w-0 gap-2">
           <TabsList aria-label="Edit chart panels" className="w-full md:hidden">

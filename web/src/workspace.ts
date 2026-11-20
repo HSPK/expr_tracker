@@ -2,25 +2,51 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {get, put} from "./api";
 import type {WorkspaceRun} from "./metric-chart";
 
+export interface GroupStyle {
+  color: string;
+  label: string;
+}
+
+export interface WorkspaceGroup {
+  id: string;
+  name: string;
+  style?: GroupStyle;
+}
+
 export interface Workspace {
   revision: number;
   root: string | null;
   runs: WorkspaceRun[];
   selected: string[];
+  groups: WorkspaceGroup[];
 }
 
-export function loadWorkspace(signal?: AbortSignal): Promise<Workspace> {
-  return get<Workspace>("/api/workspace", {}, signal);
+export async function loadWorkspace(signal?: AbortSignal): Promise<Workspace> {
+  const value = await get<Workspace>("/api/workspace", {}, signal);
+  return {...value, groups: value.groups ?? []};
 }
 
 export function saveWorkspace(workspace: Workspace, signal?: AbortSignal): Promise<Workspace> {
   return put<Workspace>("/api/workspace", {
     revision: workspace.revision, root: workspace.root,
-    runs: workspace.runs.map(({id, root, name, project, bytes, modified, files, color, source}) =>
-      ({id, root, name, project, bytes, modified, color, source,
+    runs: workspace.runs.map(({id, root, name, project, bytes, modified, files, color, source, alias, groupId}) =>
+      ({id, root, name, project, bytes, modified, color, source, alias, groupId,
         files: files.map(({name, kind, stream, rank}) => ({name, kind, stream, rank}))})),
     selected: workspace.selected,
+    groups: workspace.groups.map(({id, name, style}) => ({id, name,
+      style: style ? {color: style.color, label: style.label} : undefined})),
   }, signal);
+}
+
+export function setGroupVisibility(workspace: Workspace, groupId: string, visible: boolean): Workspace {
+  const members = new Set(workspace.runs.filter(run => run.groupId === groupId).map(run => run.id));
+  return {...workspace, selected: visible ? [...new Set([...workspace.selected, ...members])]
+    : workspace.selected.filter(id => !members.has(id))};
+}
+
+export function dissolveGroup(workspace: Workspace, groupId: string): Workspace {
+  return {...workspace, groups: workspace.groups.filter(group => group.id !== groupId),
+    runs: workspace.runs.map(run => run.groupId === groupId ? {...run, groupId: undefined} : run)};
 }
 
 export function useWorkspace() {

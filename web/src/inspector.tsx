@@ -3,7 +3,7 @@ import {Download, Loader2} from "lucide-react";
 import {display, get, type Records, type RunDetails} from "./api";
 import type {WorkspaceRun} from "./metric-chart";
 import {Button} from "@/components/ui/button";
-import {Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription} from "@/components/ui/sheet";
+import {Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription} from "@/components/ui/dialog";
 import {Tabs, TabsList, TabsTrigger, TabsContent} from "@/components/ui/tabs";
 
 export type StepRange = {from: string; to: string};
@@ -68,13 +68,14 @@ export function Inspector({run, range, onClose}: {run: WorkspaceRun; range: Step
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  return <Sheet open onOpenChange={open => {if (!open) onClose();}}>
-    <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-3xl" aria-label="Run details">
-      <SheetHeader className="pr-12">
-        <SheetTitle className="break-all">{run.name}</SheetTitle>
-        <SheetDescription className="break-all font-mono text-xs">{run.root}</SheetDescription>
-      </SheetHeader>
-      <Tabs value={tab} onValueChange={value => {setTab(value); setBefore(undefined); setNext(null);}} className="min-w-0 px-4 pb-6">
+  return <Dialog open onOpenChange={open => {if (!open) onClose();}}>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-4xl" data-testid="run-info-dialog">
+      <DialogHeader className="min-w-0 pr-8">
+        <DialogTitle className="break-all">{run.name}</DialogTitle>
+        <DialogDescription className="break-all font-mono text-xs">{run.root}</DialogDescription>
+        {run.alias && details && <p className="break-all text-xs text-muted-foreground">Original name: {details.run.name}</p>}
+      </DialogHeader>
+      <Tabs value={tab} onValueChange={value => {setTab(value); setBefore(undefined); setNext(null);}} className="min-w-0 pb-2">
         <TabsList className="mb-4">
           <TabsTrigger value="config">Config & summary</TabsTrigger>
           <TabsTrigger value="records">Records</TabsTrigger>
@@ -98,6 +99,6 @@ export function Inspector({run, range, onClose}: {run: WorkspaceRun; range: Step
         </TabsContent>)}
         {busy && <Loader2 aria-label="Loading details" className="my-4 size-5 animate-spin text-muted-foreground" />}
       </Tabs>
-    </SheetContent>
-  </Sheet>;
+    </DialogContent>
+  </Dialog>;
 }

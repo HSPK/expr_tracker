@@ -2,12 +2,42 @@ import {test, expect} from "@playwright/test";
 import {appendFile, mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {setupViewer, addRun, hoverCurve, paintedCurvePixels} from "./viewer-fixtures";
+import type {Run} from "../src/api";
+import type {WorkspaceRun} from "../src/metric-chart";
 
 let directory: string;
 let address: string;
 let alternate: string;
 let key: string;
 setupViewer(fixture => { ({directory, address, alternate, key} = fixture); });
+
+test("starts six independent trajectories before any stream finishes", async ({page, context}) => {
+  const runs: WorkspaceRun[] = [];
+  for (let i = 0; i < 6; i++) {
+    const root = join(directory, `parallel-${i}`);
+    await mkdir(root);
+    await writeFile(join(root, "metrics.jsonl"), '{"_step":0,"loss":1}\n{"_step":1,"loss":0.5}\n');
+    const response = await context.request.get(`${address}/api/runs`, {params: {root}});
+    expect(response.ok()).toBe(true);
+    const discovered: Run[] = await response.json();
+    runs.push({...discovered[0], color: "#8b9eff", source: "metrics.jsonl"});
+  }
+  const workspace = await (await context.request.get(`${address}/api/workspace`)).json();
+  expect((await context.request.put(`${address}/api/workspace`, {data: {...workspace, runs, selected: runs.map(run => run.id)}})).ok()).toBe(true);
+  const started = new Set<string>();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release = resolve;});
+  await page.route("**/api/history/stream?*", async route => {
+    started.add(new URL(route.request().url()).searchParams.get("run")!);
+    await gate;
+    await route.continue();
+  });
+  try {
+    await page.goto(address);
+    await expect.poll(() => started.size).toBe(6);
+  } finally {release();}
+  await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "2,2,2,2,2,2");
+});
 
 test("live appends update existing charts and do not reset the details panel", async ({page}) => {
   let historyRequests = 0;

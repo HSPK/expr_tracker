@@ -9,7 +9,8 @@ pub(super) fn viewer(root: &Path) -> Arc<Viewer> {
         cookie_name: "et_session_9110".into(),
         auth: auth_store::AuthStore::open(None, "test-key".into()).unwrap(),
         identities: Mutex::new(HashMap::new()),
-        logs: RwLock::new(HashMap::new()),
+        logs: cache::Cache::default(),
+        azure: azure::Azure::default(),
         stopping: Arc::new(AtomicBool::new(false)),
     })
 }
@@ -44,9 +45,6 @@ fn cached_logs_query_independently() {
         std::fs::write(path, b"{\"_step\":0,\"v\":1}\n").unwrap();
     }
     let viewer = viewer(directory.path());
-    for path in [&first, &second] {
-        viewer.with_log(path, false, |_| Ok(())).unwrap();
-    }
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
@@ -72,7 +70,7 @@ fn cached_logs_query_independently() {
         release_tx.send(()).unwrap();
         held.join().unwrap().unwrap();
         other.join().unwrap().unwrap();
-        assert!(progressed.is_ok(), "Unrelated cached log was blocked");
+        assert!(progressed.is_ok(), "An unrelated cold log was blocked");
     });
 }
 
@@ -133,7 +131,7 @@ fn registry_capacity_and_active_index_lifetime_remain_bounded() {
     for path in &paths[..32] {
         viewer.with_log(path, false, |_| Ok(())).unwrap();
     }
-    assert_eq!(viewer.logs.read().len(), 32);
+    assert_eq!(viewer.logs.entries.lock().len(), 32);
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let (started_tx, started_rx) = mpsc::channel();
@@ -158,14 +156,13 @@ fn registry_capacity_and_active_index_lifetime_remain_bounded() {
             })
         });
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        let grew_while_pinned = done_rx.recv_timeout(Duration::from_millis(50));
+        let progressed = done_rx.recv_timeout(Duration::from_secs(2));
         release_tx.send(()).unwrap();
         held.join().unwrap().unwrap();
         other.join().unwrap().unwrap();
-        assert!(grew_while_pinned.is_err());
-        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(progressed.is_ok(), "An idle cache entry should be evicted without waiting for the active index");
     });
-    assert_eq!(viewer.logs.read().len(), 32);
+    assert_eq!(viewer.logs.entries.lock().len(), 32);
 }
 
 #[test]
@@ -178,7 +175,7 @@ fn refresh_failure_drops_index_and_rebuilds_without_stale_records() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(viewer.with_log(&path, false, |_| Ok(())).is_err());
-    assert!(viewer.logs.read()[&path].lock().is_none());
+    assert!(viewer.logs.entries.lock()[&path].lock().is_none());
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, b"{\"_step\":2,\"new\":3}\n").unwrap();
     viewer
@@ -196,7 +193,7 @@ fn refresh_failure_drops_index_and_rebuilds_without_stale_records() {
     assert!(viewer
         .with_log(&path, false, |_| Err::<(), _>(invalid("query error")))
         .is_err());
-    assert!(viewer.logs.read()[&path].lock().is_some());
+    assert!(viewer.logs.entries.lock()[&path].lock().is_some());
 }
 
 #[test]
@@ -208,7 +205,7 @@ fn invalidated_slots_do_not_displace_healthy_indices() {
         std::fs::write(&path, b"{\"_step\":0,\"v\":1}\n").unwrap();
         viewer.with_log(&path, false, |_| Ok(())).unwrap();
     }
-    let paths: Vec<_> = viewer.logs.read().keys().cloned().collect();
+    let paths: Vec<_> = viewer.logs.entries.lock().keys().cloned().collect();
     let invalid = &paths[1];
     std::fs::remove_file(invalid).unwrap();
     std::fs::create_dir(invalid).unwrap();
@@ -216,7 +213,7 @@ fn invalidated_slots_do_not_displace_healthy_indices() {
     let replacement = directory.path().join("replacement.jsonl");
     std::fs::write(&replacement, b"{\"_step\":0,\"v\":2}\n").unwrap();
     viewer.with_log(&replacement, false, |_| Ok(())).unwrap();
-    let logs = viewer.logs.read();
+    let logs = viewer.logs.entries.lock();
     assert_eq!(logs.len(), 32);
     assert!(!logs.contains_key(invalid));
     assert!(paths

@@ -387,7 +387,8 @@ run selection, per-run sources, metric selection, and filters live in the
 workspace. Details use an independent side panel so polling does not reset
 record pagination. All metrics are grouped by namespace, with immediate
 client-side search. A shared viewport observer limits active canvases. A Web
-Worker owns two concurrent NDJSON streams, parsing, finite-point preparation, and a bounded
+Worker owns up to six concurrent NDJSON streams across independent data sources,
+with at most one active metric-page request per source, parsing, finite-point preparation, and a bounded
 source cache keyed by source metadata, axis, range, metrics, and manual refresh.
 Uncached streams have a short search-settling delay. Read-only transport retries
 are bounded, intentional cancellation stays silent, and completion is based on
@@ -434,15 +435,15 @@ It reads the same retained JSONL segments as the SDK. A bounded cache of tempora
 SQLite indexes merges metric patches and supports pagination/downsampling;
 these indexes are disposable and never replace or modify experiment logs.
 
-The registry is bounded to 32 indexes. A shared registry guard pins their lifetime
-during queries, while each log has its own refresh/query mutex: already cached
-independent logs can progress concurrently, but queries of the same log remain
-exclusive. Creating, pruning or evicting an index requires an exclusive registry
-guard and waits for active queries; queued registry writers can also delay new
-readers. A refresh failure immediately drops the invalid index, and the next
-registry write prunes its empty slot before applying the capacity policy.
-Query errors retain healthy indexes. No index leases or background pool are
-needed, but concurrent query working sets can increase memory use.
+The registry is bounded to 32 indexes. Short-lived registry locking acquires a
+pinned per-source slot; indexing and queries hold only that slot's mutex.
+Independent cold and cached logs can progress concurrently, while queries of the
+same log remain exclusive. Idle entries are eligible for eviction, preferring
+invalidated empty slots. When all entries are pinned, a new source waits for a
+released slot without blocking existing sources. Refresh failures discard the
+invalid index; query errors retain healthy indexes. Azure snapshots use the same
+bounded per-experiment locking, independently of the shared authentication and
+HTTP connection pool. Concurrent query working sets can increase memory use.
 
 Chart downsampling bounds returned points, not work: selected rows still need
 scanning/parsing. This ownership change does not make large chart queries

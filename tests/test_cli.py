@@ -37,6 +37,18 @@ def invoke(runner, *args):
     return result.output
 
 
+def test_serve_preserves_azure_uri(runner, monkeypatch, tmp_path):
+    from expr_tracker import _native
+
+    received = []
+    monkeypatch.setattr(_native, "serve", lambda *args, **kwargs: received.append(args))
+    invoke(
+        runner, "serve", "--root", "az://account/container/run",
+        "--auth-file", str(tmp_path / "auth.json"),
+    )
+    assert received[0][0] == "az://account/container/run"
+
+
 # ------------------------------------------------------------------ history
 
 

@@ -67,7 +67,7 @@ export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
     expect(response.status()).toBe(204);
     const workspace = await (await context.request.get(`${address}/api/workspace`)).json();
     expect((await context.request.put(`${address}/api/workspace`, {
-      data: {...workspace, root: directory, runs: [], selected: []},
+      data: {...workspace, root: directory, runs: [], selected: [], groups: []},
     })).status()).toBe(200);
   });
 
@@ -120,6 +120,7 @@ export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
 
 export async function addRun(page: Page, path: string): Promise<void> {
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
+  await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Server directory path")).toBeEnabled();
   await dialog.getByLabel("Server directory path").fill(path);

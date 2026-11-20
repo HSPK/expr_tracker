@@ -12,7 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine;
-use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
+use parking_lot::Mutex;
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use rusqlite::{params, Connection};
@@ -83,6 +83,8 @@ struct Run {
     files: Vec<LogFile>,
     #[serde(skip)]
     directory: PathBuf,
+    #[serde(skip)]
+    snapshot: Option<Arc<tempfile::TempDir>>,
     root: PathBuf,
 }
 
@@ -92,7 +94,8 @@ struct Viewer {
     cookie_name: String,
     auth: auth_store::AuthStore,
     identities: Mutex<HashMap<PathBuf, identity::CachedIdentity>>,
-    logs: RwLock<HashMap<PathBuf, Mutex<Option<CachedLog>>>>,
+    logs: cache::Cache<PathBuf, CachedLog>,
+    azure: azure::Azure,
     stopping: Arc<AtomicBool>,
 }
 
@@ -103,6 +106,8 @@ use directories::RootQuery;
 mod aggregate;
 mod auth;
 mod auth_store;
+mod azure;
+mod cache;
 mod identity;
 mod log_files;
 use log_files::parse as log_file;
@@ -111,6 +116,9 @@ mod workspace;
 
 impl Viewer {
     fn discover(&self, directory: &Path) -> Result<Vec<Run>> {
+        if let Some(location) = azure::Location::from_path(directory)? {
+            return self.azure.discover(self, &location);
+        }
         let mut output = Vec::new();
         let mut files = Vec::new();
         let mut configs = Vec::new();
@@ -177,6 +185,7 @@ impl Viewer {
                 modified,
                 files,
                 directory: directory.to_path_buf(),
+                snapshot: None,
                 root: directory.to_path_buf(),
             });
         }
@@ -206,14 +215,19 @@ impl Viewer {
             )
         })?;
         let path = run.directory.join(&file.name).canonicalize()?;
-        if !path.starts_with(&run.root) {
+        let boundary = if azure::Location::from_path(&run.root)?.is_some() {
+            &run.directory
+        } else {
+            &run.root
+        };
+        if !path.starts_with(boundary) {
             return Err(Error(
                 StatusCode::FORBIDDEN,
                 "Log source is outside the configured root".into(),
             ));
         }
         for part in segment_paths(&path)? {
-            if !part.canonicalize()?.starts_with(&run.root) {
+            if !part.canonicalize()?.starts_with(boundary) {
                 return Err(Error(
                     StatusCode::FORBIDDEN,
                     "Log segment is outside the configured root".into(),
@@ -229,35 +243,17 @@ impl Viewer {
         spans: bool,
         action: impl FnOnce(&CachedLog) -> Result<T>,
     ) -> Result<T> {
-        // The registry read guard pins indices until their query finishes.
-        let mut logs = self.logs.read();
-        loop {
-            if let Some(slot) = logs.get(path) {
-                let mut cached = slot.lock();
-                if let Some(log) = cached.as_mut() {
-                    if let Err(error) = log.refresh(path, spans) {
-                        *cached = None;
-                        return Err(error);
-                    }
-                    return action(log);
-                }
+        self.logs.with_slot(path.to_path_buf(), |cached| {
+            if cached.is_none() {
+                *cached = Some(CachedLog::new(self.stopping.clone())?);
             }
-            drop(logs);
-            let mut logs_write = self.logs.write();
-            logs_write.retain(|_, slot| slot.get_mut().is_some());
-            if !logs_write.contains_key(path) {
-                if logs_write.len() >= 32 {
-                    if let Some(old) = logs_write.keys().next().cloned() {
-                        logs_write.remove(&old);
-                    }
-                }
-                logs_write.insert(
-                    path.to_path_buf(),
-                    Mutex::new(Some(CachedLog::new(self.stopping.clone())?)),
-                );
+            let log = cached.as_mut().unwrap();
+            if let Err(error) = log.refresh(path, spans) {
+                *cached = None;
+                return Err(error);
             }
-            logs = RwLockWriteGuard::downgrade(logs_write);
-        }
+            action(log)
+        })
     }
 }
 
@@ -716,12 +712,7 @@ fn serve(
     let ip: IpAddr = host
         .parse()
         .map_err(|_| PyValueError::new_err("host must be an IP address"))?;
-    let root = root
-        .canonicalize()
-        .map_err(|error| PyOSError::new_err(error.to_string()))?;
-    if !root.is_dir() {
-        return Err(PyValueError::new_err("root must be a directory"));
-    }
+    let root = directories::initial_root(root)?;
     if !ui.join("index.html").is_file() {
         return Err(PyOSError::new_err("Web assets are missing. Build them with npm --prefix web ci && npm --prefix web run build."));
     }
@@ -745,7 +736,8 @@ fn serve(
         cookie_name: format!("et_session_{port}"),
         auth,
         identities: Mutex::new(HashMap::new()),
-        logs: RwLock::new(HashMap::new()),
+        logs: cache::Cache::default(),
+        azure: azure::Azure::default(),
         stopping: Arc::new(AtomicBool::new(false)),
     });
     py.detach(move || {

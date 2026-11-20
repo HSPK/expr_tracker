@@ -23,8 +23,15 @@ const subscriptions = new Map<number, Subscription>();
 const dirty = new Set<number>();
 const empty: History = {x: [], series: [], total: 0, warnings: []};
 let running = 0;
+const concurrency = 6;
+const activeSources = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let pumpTimer: ReturnType<typeof setTimeout> | undefined;
+
+function sourceLane(source: Source) {
+  const {root, run, file, files} = source.request.params;
+  return JSON.stringify([root, run, file ?? files]);
+}
 
 function schedule(ids: Iterable<number>) {
   for (const id of ids) dirty.add(id);
@@ -113,6 +120,7 @@ async function load(source: Source) {
     if (!controller.signal.aborted) source.error = curveErrorMessage(error);
   } finally {
     running--;
+    activeSources.delete(sourceLane(source));
     schedule(source.refs);
     if (!source.refs.size && source.status !== "done" && sources.get(request.key) === source) sources.delete(request.key);
     evict();
@@ -125,15 +133,18 @@ function pump() {
   pumpTimer = undefined;
   let next = Infinity;
   for (const source of sources.values()) {
-    if (running >= 2) break;
+    if (running >= concurrency) break;
     if (source.status === "queued" && source.refs.size) {
+      const lane = sourceLane(source);
+      if (activeSources.has(lane)) continue;
       if (source.readyAt > performance.now()) {next = Math.min(next, source.readyAt); continue;}
       source.status = "running";
       running++;
+      activeSources.add(lane);
       void load(source);
     }
   }
-  if (running < 2 && Number.isFinite(next)) pumpTimer = setTimeout(pump, Math.max(0, next - performance.now()));
+  if (running < concurrency && Number.isFinite(next)) pumpTimer = setTimeout(pump, Math.max(0, next - performance.now()));
 }
 
 function reset(source: Source) {

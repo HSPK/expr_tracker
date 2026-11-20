@@ -71,7 +71,7 @@ export function RunPicker({path, onClose, onAdd}: {
       <form className="flex min-w-0 gap-2" onSubmit={event => {event.preventDefault(); void browse(input);}}>
         <Button type="button" variant="outline" size="icon" aria-label="Up" disabled={busy || !listing?.parent}
           onClick={() => void browse(listing!.parent!)}><ArrowUp /></Button>
-        <Input aria-label="Server directory path" value={input} disabled={busy} onChange={event => {
+        <Input aria-label="Server directory path" placeholder="/path/to/run or az://account/container/path" value={input} disabled={busy} onChange={event => {
           setInput(event.target.value);
           setListing(null);
         }} className="min-w-0 font-mono text-xs" autoComplete="off" spellCheck={false} />

@@ -146,6 +146,7 @@ test("syncs added directories, sources, selection and removals across browsers",
   await expect(other.getByRole("button", {name: "Add run directory", exact: true})).toBeEnabled();
   await expect(other.locator(".run")).toHaveCount(1);
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
+  await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Server directory path")).toHaveValue(join(directory, "demo", "training"));
   await dialog.getByRole("button", {name: "Up", exact: true}).click();
@@ -180,6 +181,7 @@ test("syncs added directories, sources, selection and removals across browsers",
   await expect(page.locator(".run")).toHaveCount(2);
   await expect(page.locator(".run [role=checkbox][data-state=checked]")).toHaveCount(1);
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
+  await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   await expect(page.getByLabel("Server directory path")).toHaveValue(join(alternate, "other-run"));
   await page.getByRole("button", {name: "Cancel", exact: true}).click();
   await other.getByRole("button", {name: "Remove training", exact: true}).click();
@@ -217,6 +219,7 @@ test("restores run selection and source on reload and persists removals", async 
 test("cancelling directory selection leaves the active root unchanged", async ({page}) => {
   await page.goto(address);
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
+  await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Server directory path")).toHaveValue(directory);
   await dialog.getByLabel("Server directory path").fill(alternate);
@@ -225,6 +228,7 @@ test("cancelling directory selection leaves the active root unchanged", async ({
   await dialog.getByRole("button", {name: "Cancel", exact: true}).click();
   await expect(page.locator(".run")).toHaveCount(0);
   await page.getByRole("button", {name: "Add run directory", exact: true}).click();
+  await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   await expect(dialog.getByLabel("Server directory path")).toHaveValue(directory);
 });
 

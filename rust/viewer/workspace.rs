@@ -6,6 +6,26 @@ pub(super) struct Workspace {
     pub root: Option<PathBuf>,
     runs: Vec<WorkspaceRun>,
     selected: Vec<String>,
+    #[serde(default)]
+    groups: Vec<WorkspaceGroup>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct WorkspaceGroup {
+    id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<GroupStyle>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct GroupStyle {
+    color: String,
+    label: String,
+}
+
+fn valid_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -19,29 +39,43 @@ struct WorkspaceRun {
     files: Vec<LogFile>,
     source: String,
     color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<String>,
+    #[serde(default, rename = "groupId", skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
 }
 
 impl Workspace {
     pub(super) fn validate(&self) -> Result<()> {
         if self.revision >= (1u64 << 53)
-            || self.runs.len() > 6
-            || self.root.as_ref().is_some_and(|root| !root.is_absolute())
+            || self.root.as_ref().is_some_and(|root| !azure::valid_root(root))
         {
-            return Err(invalid("Invalid workspace revision, root, or run count"));
+            return Err(invalid("Invalid workspace revision or root"));
         }
         let mut ids = BTreeSet::new();
         let mut roots = BTreeSet::new();
+        let mut groups = BTreeSet::new();
+        for group in &self.groups {
+            if group.id.trim().is_empty() || group.id.len() > 128
+                || group.name.trim().is_empty() || group.name.chars().count() > 200
+                || !groups.insert(&group.id)
+                || group.style.as_ref().is_some_and(|style|
+                    !valid_color(&style.color) || style.label.trim().is_empty() || style.label.chars().count() > 200)
+            {
+                return Err(invalid("Invalid or duplicate experiment group"));
+            }
+        }
         for run in &self.runs {
             if run.id.is_empty()
                 || run.name.is_empty()
                 || run.project.is_empty()
-                || !run.root.is_absolute()
+                || !azure::valid_root(&run.root)
                 || !ids.insert(&run.id)
                 || !roots.insert(&run.root)
+                || run.alias.as_ref().is_some_and(|alias| alias.trim().is_empty() || alias.chars().count() > 200)
+                || run.group_id.as_ref().is_some_and(|group| !groups.contains(group))
                 || !run.modified.is_finite()
-                || run.color.len() != 7
-                || !run.color.starts_with('#')
-                || !run.color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+                || !valid_color(&run.color)
                 || !run.files.iter().any(|file| file.name == run.source)
                 || run.files.iter().any(|file| {
                     log_file(&file.name).is_none()
@@ -153,5 +187,63 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(store.save_workspace(sample()).is_err());
         assert_eq!(store.workspace().revision, 0);
+    }
+
+    #[test]
+    fn accepts_more_than_six_selected_runs_and_azure_roots() {
+        let mut saved = sample();
+        let template = saved.runs[0].clone();
+        saved.runs = (0..12).map(|i| WorkspaceRun {
+            id: format!("run-{i}"),
+            root: PathBuf::from(format!("az://account/container/run-{i}")),
+            ..template.clone()
+        }).collect();
+        saved.selected = saved.runs.iter().map(|run| run.id.clone()).collect();
+        saved.root = Some(PathBuf::from("az://account/container"));
+        assert!(saved.validate().is_ok());
+        let round_trip: Workspace = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(round_trip.validate().is_ok());
+        assert_eq!(round_trip.runs[0].root.to_str().unwrap(), "az://account/container/run-0");
+    }
+
+    #[test]
+    fn groups_and_aliases_persist_and_validate_references() {
+        let mut saved = sample();
+        assert!(saved.groups.is_empty());
+        saved.groups.push(WorkspaceGroup { id: "group-1".into(), name: "Baselines".into(),
+            style: Some(GroupStyle { color: "#123abc".into(), label: "Baseline curves".into() }) });
+        saved.runs[0].alias = Some("Baseline A".into());
+        saved.runs[0].group_id = Some("group-1".into());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("auth.json");
+        let store = auth_store::AuthStore::open(Some(path.clone()), "key".into()).unwrap();
+        store.save_workspace(saved.clone()).unwrap();
+        drop(store);
+        let store = auth_store::AuthStore::open(Some(path), "key".into()).unwrap();
+        let restored = store.workspace();
+        assert_eq!(restored.groups[0].name, "Baselines");
+        assert_eq!(restored.groups[0].style.as_ref().unwrap().color, "#123abc");
+        assert_eq!(restored.groups[0].style.as_ref().unwrap().label, "Baseline curves");
+        assert_eq!(restored.runs[0].alias.as_deref(), Some("Baseline A"));
+        assert_eq!(restored.runs[0].name, "training");
+        assert_eq!(restored.runs[0].group_id.as_deref(), Some("group-1"));
+        let mut invalid = saved.clone();
+        invalid.groups.clear();
+        assert!(invalid.validate().is_err());
+        invalid = saved.clone();
+        invalid.groups.push(invalid.groups[0].clone());
+        assert!(invalid.validate().is_err());
+        invalid = saved.clone();
+        invalid.groups[0].name = "  ".into();
+        assert!(invalid.validate().is_err());
+        invalid = saved.clone();
+        invalid.groups[0].style.as_mut().unwrap().color = "invalid".into();
+        assert!(invalid.validate().is_err());
+        invalid = saved.clone();
+        invalid.groups[0].style.as_mut().unwrap().label = " ".into();
+        assert!(invalid.validate().is_err());
+        invalid = saved;
+        invalid.runs[0].alias = Some(" ".into());
+        assert!(invalid.validate().is_err());
     }
 }

@@ -1,5 +1,5 @@
 import {afterEach, expect, it, vi} from "vitest";
-import {loadWorkspace, saveWorkspace, type Workspace} from "./workspace";
+import {dissolveGroup, loadWorkspace, saveWorkspace, setGroupVisibility, type Workspace} from "./workspace";
 import type {WorkspaceRun} from "./metric-chart";
 
 const run: WorkspaceRun = {
@@ -7,7 +7,7 @@ const run: WorkspaceRun = {
   color: "#8b9eff", source: "metrics.trainer.jsonl",
   files: [{name: "metrics.trainer.jsonl", kind: "metrics", stream: "trainer", rank: 0}],
 };
-const workspace: Workspace = {revision: 4, root: run.root, runs: [run], selected: [run.id]};
+const workspace: Workspace = {revision: 4, root: run.root, runs: [run], selected: [run.id], groups: []};
 afterEach(() => vi.unstubAllGlobals());
 
 it("loads shared runs from the authenticated API without browser storage", async () => {
@@ -43,4 +43,31 @@ it("does not disguise server or network failures as an empty workspace", async (
   await expect(loadWorkspace()).rejects.toThrow("Read failed");
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
   await expect(saveWorkspace(workspace)).rejects.toThrow("offline");
+});
+
+it("loads older workspaces without groups", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({...workspace, groups: undefined}))));
+  expect((await loadWorkspace()).groups).toEqual([]);
+});
+
+it("persists aliases and group membership without changing original names", async () => {
+  const grouped = {...workspace, groups: [{id: "g", name: "Baselines", style: {color: "#123abc", label: "Baseline curves"}}],
+    runs: [{...run, alias: "Alias", groupId: "g"}]};
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(grouped)));
+  vi.stubGlobal("fetch", fetch);
+  await saveWorkspace(grouped);
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual(grouped);
+});
+
+it("toggles all group members without changing other selections and dissolves without removing runs", () => {
+  const grouped: Workspace = {...workspace, groups: [{id: "g", name: "Baselines"}],
+    runs: [{...run, groupId: "g"}, {...run, id: "second", groupId: "g"}, {...run, id: "other"}],
+    selected: ["first", "other"]};
+  expect(setGroupVisibility(grouped, "g", false).selected).toEqual(["other"]);
+  expect(setGroupVisibility(grouped, "g", true).selected).toEqual(["first", "other", "second"]);
+  const dissolved = dissolveGroup(grouped, "g");
+  expect(dissolved.groups).toEqual([]);
+  expect(dissolved.runs).toHaveLength(3);
+  expect(dissolved.runs.every(run => !run.groupId)).toBe(true);
+  expect(dissolved.selected).toEqual(grouped.selected);
 });
