@@ -6,12 +6,14 @@ import {ThemeToggle} from "./theme";
 const panelStorageKey = "et-runs-panel-v1";
 
 function loadPanelState() {
-  const defaults = {collapsed: false, expanded: false, storageError: false};
+  const defaults = {collapsed: false, expanded: false, width: 288, storageError: false};
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(panelStorageKey) ?? "null");
     if (!saved || typeof saved !== "object" || !("version" in saved) || saved.version !== 1) return defaults;
     return {...defaults, collapsed: "collapsed" in saved && saved.collapsed === true,
-      expanded: "expanded" in saved && saved.expanded === true};
+      expanded: "expanded" in saved && saved.expanded === true,
+      width: "width" in saved && typeof saved.width === "number" && Number.isFinite(saved.width)
+        ? Math.max(248, Math.min(saved.width, 480)) : defaults.width};
   } catch {
     return {...defaults, storageError: true};
   }
@@ -27,9 +29,9 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
   onLogout: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const [width, setWidth] = useState(288);
-  const [resizing, setResizing] = useState(false);
   const [saved] = useState(loadPanelState);
+  const [width, setWidth] = useState(saved.width);
+  const [resizing, setResizing] = useState(false);
   const [collapsed, setCollapsed] = useState(saved.collapsed);
   const [expanded, setExpanded] = useState(saved.expanded);
   const [storageError, setStorageError] = useState(saved.storageError);
@@ -37,13 +39,14 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
   const style: CSSProperties & {"--runs-width": string} = {"--runs-width": `${width}px`};
 
   useEffect(() => {
+    if (resizing) return;
     try {
-      localStorage.setItem(panelStorageKey, JSON.stringify({version: 1, collapsed, expanded}));
+      localStorage.setItem(panelStorageKey, JSON.stringify({version: 1, collapsed, expanded, width}));
       setStorageError(false);
     } catch {
       setStorageError(true);
     }
-  }, [collapsed, expanded]);
+  }, [collapsed, expanded, width, resizing]);
 
   function resize(next: number) {
     setWidth(Math.max(248, Math.min(next, 480, window.innerWidth * 0.4)));

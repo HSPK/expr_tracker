@@ -7,7 +7,7 @@ import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import {Button} from "@/components/ui/button";
 import {cancelPlot, schedulePlot} from "./plot-scheduler";
 import {runColor, useTheme} from "./theme";
-import {endpointTicks, formatElapsed, numericTicks} from "./chart-ticks";
+import {endpointTicks, formatElapsed, numericRange, numericTicks} from "./chart-ticks";
 import {chartRange, logTicks, type ChartSettings} from "./chart-settings";
 import {ChartSettingsDialog} from "./chart-settings-dialog";
 import {exportChartPng} from "./chart-export";
@@ -58,6 +58,11 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
   })) : [{...run, dash: []}]), [runs, overlay, inputKey]);
   const legend = useMemo(() => legendEntries(overlay
     ? runs.map((run, index) => ({...run, dash: runDashes[index % runDashes.length]})) : displayed), [runs, displayed, overlay]);
+  const smoothing = settings.smoothing > 0;
+  const plotted = useMemo(() => [
+    ...(smoothing ? displayed.map((run, index) => ({run, index, raw: true})) : []),
+    ...displayed.map((run, index) => ({run, index, raw: false})),
+  ], [displayed, smoothing]);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const {theme} = useTheme();
@@ -126,10 +131,11 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
     tip.style.top = `${Math.max(8, Math.min(placement.top, window.innerHeight - tip.offsetHeight - 8))}px`;
   };
   // uPlot supports faceted typed arrays at runtime but types its data as aligned.
-  const data = useMemo(() => [null, ...displayed.map((_, index) => curve.series[index] ?? [new Float64Array(), new Float64Array()])] as unknown as uPlot.AlignedData, [curve.series, displayed]);
+  const data = useMemo(() => [null, ...plotted.map(({index, raw}) =>
+    (raw ? curve.rawSeries : curve.series)[index] ?? [new Float64Array(), new Float64Array()])] as unknown as uPlot.AlignedData, [curve.series, curve.rawSeries, plotted]);
   const latestData = useRef(data);
   latestData.current = data;
-  const seriesKey = JSON.stringify(displayed.map(run => [run.id, run.name, run.color, run.dash]));
+  const seriesKey = JSON.stringify(plotted.map(({run, raw}) => [run.id, run.name, run.color, run.dash, raw]));
 
   useEffect(() => {
     const host = surface.current!;
@@ -153,6 +159,7 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
     }
     let yLabelSize = 12;
     const axisStroke = () => themeRef.current === "dark" ? "#292d35" : "#e2e6ed";
+    const pointPaths = uPlot.paths.points!();
     const chart = new uPlot({
       width: Math.max(120, host.clientWidth), height: settingsRef.current.height,
       mode: 2,
@@ -166,13 +173,20 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       }],
       cursor: {points: {size: 9, width: 2, stroke: () => themeRef.current === "dark" ? "#181b21" : "#ffffff"},
         dataIdx: (chart, index) => {
+        const entry = plotted[index - 1];
+        if (!entry || entry.raw) return null;
         const current = curveRef.current;
         const x = chart.posToVal(chart.cursor.left ?? -1, "x");
         const at = nearestIndex(current.x, x);
         // Faceted plots do not pass a cursor x value to dataIdx.
-        return at === null ? null : hoverIndex(current.series[index - 1], current.x[at], x);
+        return at === null ? null : hoverIndex(current.series[entry.index], current.x[at], x);
       }},
-      scales: {x: {time: axis === "time"}, y: {distr: settings.scale === "log" ? 3 : 1,
+      scales: {x: {time: axis === "time",
+        range: (_chart, min, max) => {
+          if (min !== max) return [min, max];
+          if (axis === "time" && min !== null) return [min - 1, min + 1];
+          return numericRange(min, max);
+        }}, y: {distr: settings.scale === "log" ? 3 : 1,
         range: () => chartRange(...curveRef.current.yBounds, settingsRef.current)}},
       axes: [
         {stroke: () => themeRef.current === "dark" ? "#9197a4" : "#596273",
@@ -196,9 +210,13 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
           values: (_chart, values) => values.map(value => value !== 0 && (Math.abs(value) < 0.001 || Math.abs(value) >= 1e6)
             ? value.toExponential(1) : axisNumber.format(value))},
       ],
-      series: [{}, ...displayed.map((run, index) => ({label: run.name, stroke: () => runColor(run.color, themeRef.current), dash: run.dash, width: 1.6, spanGaps: false,
-        points: {size: 4, show: (chart: uPlot) => settingsRef.current.points === "show" ||
-          (settingsRef.current.points === "auto" && (curveRef.current.series[index]?.[0].length ?? 0) <= Math.max(1, chart.over.clientWidth / 12))},
+      series: [{}, ...plotted.map(({run, index, raw}) => ({label: run.name, stroke: () => runColor(run.color, themeRef.current), dash: run.dash, width: 1.6, alpha: raw ? 0.2 : 1, spanGaps: false,
+        points: {size: 4,
+          // Faceted plots do not supply a shared index range to point builders.
+          paths: (chart: uPlot, seriesIndex: number, _from: number, _to: number, filtered?: number[] | null) =>
+            pointPaths(chart, seriesIndex, 0, ((raw ? curveRef.current.rawSeries : curveRef.current.series)[index]?.[0].length ?? 0) - 1, filtered),
+          show: (chart: uPlot) => settingsRef.current.points === "show" ||
+          (settingsRef.current.points === "auto" && ((raw ? curveRef.current.rawSeries : curveRef.current.series)[index]?.[0].length ?? 0) <= Math.max(1, chart.over.clientWidth / 12))},
         facets: [{scale: "x", sorted: 1 as const}, {scale: "y"}], paths: uPlot.paths.linear!()}))],
       hooks: {init: [chart => {
         const axis = chart.axes[0];
@@ -253,7 +271,7 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
         };
         hoverFrame.current ??= requestAnimationFrame(() => {hoverFrame.current = undefined; paintLabels.current();});
       }]},
-    }, [null, ...displayed.map(() => [new Float64Array(), new Float64Array()])] as unknown as uPlot.AlignedData, host);
+    }, [null, ...plotted.map(() => [new Float64Array(), new Float64Array()])] as unknown as uPlot.AlignedData, host);
     plot.current = chart;
     let paintedData: uPlot.AlignedData | undefined;
     let paintedTheme = themeRef.current;
@@ -267,9 +285,9 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
       chart.batch(() => {
           if (chart.width !== width || chart.height !== height) chart.setSize({width, height});
           if (dataChanged) {
-            curveRef.current.series.forEach(([xs], index) => {
-              const show = xs.length > 0;
-              if (chart.series[index + 1]?.show !== show) chart.setSeries(index + 1, {show}, false);
+            plotted.forEach(({index, raw}, plotIndex) => {
+              const show = ((raw ? curveRef.current.rawSeries : curveRef.current.series)[index]?.[0].length ?? 0) > 0;
+              if (chart.series[plotIndex + 1]?.show !== show) chart.setSeries(plotIndex + 1, {show}, false);
             });
             chart.setData(latestData.current);
             paintedData = latestData.current;
@@ -332,7 +350,7 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
     {label: "Chart settings", icon: <Settings2 />, onSelect: () => setSettingsOpen(true)},
     {label: pinned ? "Unpin chart" : "Pin chart", icon: pinned ? <PinOff /> : <Pin />, onSelect: onPin},
     {label: expanded ? "Collapse chart" : "Expand chart", icon: expanded ? <Minimize2 /> : <Maximize2 />, onSelect: onExpand},
-    {label: "Export PNG", icon: <Download />, disabled: curve.pending || !curve.counts.some(count => count > 0),
+    {label: "Export PNG", icon: <Download />, disabled: curve.pending || !curve.x.length,
       onSelect: () => {setExportError(""); void exportPng().catch(error => setExportError(String(error)));}},
   ]}><Card className={`canvas-panel chart-card min-w-0 gap-1 rounded-2xl py-1.5 ring-0 ${overlay ? "overflow-visible" : ""}`} data-metric={metric} data-plot-points={curve.x.length}
     data-refreshing={active && curve.pending || undefined} aria-busy={active && curve.pending}
@@ -412,6 +430,6 @@ export function MetricChart({metric, sources, axis, runs, curve, expanded, onExp
     {exportError && <p role="alert" className="px-3 text-xs text-destructive">{exportError}</p>}
   </Card></ContextActions>
     {settingsOpen && <ChartSettingsDialog metric={metric} sources={sources} settings={settings} onApply={onSettings}
-      onClose={() => setSettingsOpen(false)} onExport={exportPng} canExport={!curve.pending && curve.counts.some(count => count > 0)} />}
+      onClose={() => setSettingsOpen(false)} onExport={exportPng} canExport={!curve.pending && curve.x.length > 0} />}
   </>;
 }

@@ -87,3 +87,33 @@ it("aborts unused work and frees capacity for new trajectories", async () => {
   finish(6);
   await vi.advanceTimersByTimeAsync(200);
 });
+
+it.each([false, true])("retains raw EMA curves with matching log filtering (%s), bounds and transferable buffers", async log => {
+  subscribe(1, [request("ema")]);
+  worker.onmessage!({data: {type: "configure", id: 1, transform: {smoothing: 0.5, log}}});
+  await vi.advanceTimersByTimeAsync(101);
+  pending[0](new Response([
+    JSON.stringify({type: "start", metrics: ["loss"], total: 5, warnings: []}),
+    JSON.stringify({type: "points", x: [0, 1, 2, 3, 4], ys: [[-2, null, 4, 0, 10]]}),
+    JSON.stringify({type: "end", nonfinite: [0], warnings: []}),
+    "",
+  ].join("\n")));
+  await vi.advanceTimersByTimeAsync(200);
+  const [{snapshot}, {transfer}] = worker.postMessage.mock.calls.at(-1)!;
+  expect([...snapshot.series[0][1]]).toEqual(log ? [1, 0.5, 5.25] : [-2, 1, 0.5, 5.25]);
+  expect([...snapshot.rawSeries[0][0]]).toEqual(log ? [2, 4] : [0, 2, 3, 4]);
+  expect([...snapshot.rawSeries[0][1]]).toEqual(log ? [4, 10] : [-2, 4, 0, 10]);
+  expect(snapshot.yBounds).toEqual(log ? [0.5, 10] : [-2, 10]);
+  expect(snapshot.counts).toEqual([log ? 3 : 4]);
+  expect(snapshot.warnings).toEqual(log ? ["1 non-positive or unrepresentable values omitted from this view."] : []);
+  expect(transfer).toContain(snapshot.rawSeries[0][0].buffer);
+  expect(transfer).toContain(snapshot.rawSeries[0][1].buffer);
+  expect(new Set(transfer).size).toBe(transfer.length);
+
+  worker.onmessage!({data: {type: "configure", id: 1, transform: {smoothing: 0, log}}});
+  await vi.advanceTimersByTimeAsync(200);
+  const updated = worker.postMessage.mock.calls.at(-1)![0].snapshot;
+  expect(updated.rawSeries).toEqual([]);
+  expect([...updated.series[0][1]]).toEqual(log ? [4, 10] : [-2, 4, 0, 10]);
+  expect(requests).toHaveLength(1);
+});

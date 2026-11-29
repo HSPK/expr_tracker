@@ -251,14 +251,20 @@ test("keeps legends above plots and shows hover values only on the current chart
   expect(legend.y + legend.height).toBeLessThanOrEqual(plot.y);
   await page.getByRole("tab", {name: "Relative time", exact: true}).click();
   const peerCursor = await accuracy.locator(".u-cursor-x").getAttribute("style");
-  await hoverCurve(page, "loss");
+  await hoverCurve(page, "loss", 0);
   await expect(loss.getByRole("tooltip")).toContainText("training");
   await expect(loss.getByRole("tooltip")).toContainText("0.2");
   await expect(accuracy.getByRole("tooltip", {includeHidden: true})).not.toBeVisible();
   expect(await accuracy.locator(".u-cursor-x").getAttribute("style")).toBe(peerCursor);
   const tooltip = (await loss.getByRole("tooltip").boundingBox())!;
-  expect(tooltip.x).toBeGreaterThanOrEqual(plot.x);
-  expect(tooltip.x + tooltip.width).toBeLessThanOrEqual(plot.x + plot.width);
+  const viewport = page.viewportSize()!;
+  expect(tooltip.x).toBeGreaterThanOrEqual(0);
+  expect(tooltip.x + tooltip.width).toBeLessThanOrEqual(viewport.width);
+  expect(tooltip.y).toBeGreaterThanOrEqual(0);
+  expect(tooltip.y + tooltip.height).toBeLessThanOrEqual(viewport.height);
+  const currentPlot = (await loss.getByRole("img").boundingBox())!;
+  expect(tooltip.x >= currentPlot.x + currentPlot.width || tooltip.x + tooltip.width <= currentPlot.x ||
+    tooltip.y >= currentPlot.y + currentPlot.height || tooltip.y + tooltip.height <= currentPlot.y).toBe(true);
   await page.getByRole("complementary", {name: "Runs panel", exact: true}).locator("header").hover();
   await expect(loss.getByRole("tooltip", {includeHidden: true})).not.toBeVisible();
 });

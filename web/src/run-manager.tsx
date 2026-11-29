@@ -1,4 +1,4 @@
-import {useState, type ComponentProps} from "react";
+import {useEffect, useState, type ComponentProps} from "react";
 import {Tooltip} from "radix-ui";
 import {ChevronDown, ChevronRight, Copy, Eye, EyeOff, FolderPlus, Info, MoreHorizontal, Palette, Pencil, Plus, Search, Settings2, X} from "lucide-react";
 import {Button} from "@/components/ui/button";
@@ -16,6 +16,20 @@ import {runColor, useTheme} from "./theme";
 import {RunColorPicker} from "./run-color-picker";
 
 type Edit = {kind: "alias" | "group"; id?: string; title: string; value: string};
+const groupStorageKey = "et-run-groups-v1";
+
+function loadGroupState() {
+  const defaults = {expanded: [] as string[], storageError: false};
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(groupStorageKey) ?? "null");
+    if (!saved || typeof saved !== "object" || !("version" in saved) || saved.version !== 1 ||
+        !("expanded" in saved) || !Array.isArray(saved.expanded) || !saved.expanded.every(id => typeof id === "string")) return defaults;
+    return {...defaults, expanded: saved.expanded};
+  } catch {
+    return {...defaults, storageError: true};
+  }
+}
+
 type Props = Omit<ComponentProps<typeof RunsPanel>, "children" | "rail"> & {
   workspace: Workspace | null;
   runs: WorkspaceRun[];
@@ -61,7 +75,9 @@ function NameDialog({edit, onClose, onSave}: {edit: Edit; onClose: () => void; o
 
 export function RunManager({workspace, runs, details, saving, canAdd, search, onSearch, update, onAdd, onInspect, onSelectionChange, ...panel}: Props) {
   const {theme} = useTheme();
-  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [saved] = useState(loadGroupState);
+  const [expanded, setExpanded] = useState(saved.expanded);
+  const [storageError, setStorageError] = useState(saved.storageError);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [settingsId, setSettingsId] = useState<string | null>(null);
   const [colorId, setColorId] = useState<string | null>(null);
@@ -70,6 +86,14 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const settingsGroup = groups.find(group => group.id === settingsId);
   const selected = workspace?.selected ?? [];
   const disabled = !workspace || saving;
+  useEffect(() => {
+    try {
+      localStorage.setItem(groupStorageKey, JSON.stringify({version: 1, expanded}));
+      setStorageError(false);
+    } catch {
+      setStorageError(true);
+    }
+  }, [expanded]);
   const matches = (run: WorkspaceRun) => `${run.project}/${run.name}/${workspace?.runs.find(r => r.id === run.id)?.name}`.toLowerCase().includes(search.toLowerCase());
   const groupMatches = (id: string) => groups.some(group => group.id === id && group.name.toLowerCase().includes(search.toLowerCase()));
   const styledGroup = (run: WorkspaceRun) => groups.find(group => group.id === run.groupId && group.style);
@@ -209,7 +233,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
           {groups.map(group => {
             const members = runs.filter(run => run.groupId === group.id);
             const count = members.filter(run => selected.includes(run.id)).length;
-            const closed = collapsed.includes(group.id) && !search;
+            const closed = !expanded.includes(group.id) && !search;
             return <section key={group.id} aria-label={`Experiment group ${group.name}`} className="run-group grid min-w-0 gap-1.5"
               data-run-group={group.id} data-search-match={!search || groupMatches(group.id) || members.some(matches)}>
               <ContextActions actions={groupActions(group.id, group.name)}>
@@ -218,7 +242,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
                   <button type="button" className="run-name flex min-w-0 flex-1 items-center gap-1 text-left text-xs leading-5 font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-expanded={!closed}
                     title={`${group.name} · ${count}/${members.length} shown`}
                     aria-label={`${closed ? "Expand" : "Collapse"} group ${group.name}`}
-                    onClick={() => setCollapsed(previous => previous.includes(group.id) ? previous.filter(id => id !== group.id) : [...previous, group.id])}>
+                    onClick={() => setExpanded(previous => previous.includes(group.id) ? previous.filter(id => id !== group.id) : [...previous, group.id])}>
                     {closed ? <ChevronRight className="size-3 shrink-0" /> : <ChevronDown className="size-3 shrink-0" />}<span className="truncate">{group.name}</span>
                   </button>
                   <div className="run-actions">
@@ -242,6 +266,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
         </div>
       </ContextActions>
       {clipboardError && <p role="alert" className="text-xs text-destructive">{clipboardError}</p>}
+      {storageError && <p role="status" className="text-xs text-destructive">Unable to save group state in this browser. Changes may be lost on reload.</p>}
     </RunsPanel>
     {settingsGroup && <GroupSettings key={settingsGroup.id} group={settingsGroup}
       defaultColor={workspace?.runs.find(run => run.groupId === settingsGroup.id)?.color ?? "#8b9eff"}

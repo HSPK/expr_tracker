@@ -64,7 +64,9 @@ An experiment belongs to at most one group. Use **Move to group** to organize
 existing experiments, or add an experiment from a group's menu to place it there
 directly. A group's checkbox shows or hides all members; a mixed state means
 only some are selected. Members can still be toggled individually. Collapsing a
-group only folds its list and does not hide its curves. **Dissolve group** keeps
+group only folds its list and does not hide its curves. Groups start collapsed;
+their expanded states are saved in this browser and restored on reload. Searching
+temporarily expands groups without changing those saved states. **Dissolve group** keeps
 all experiments and their selection, returning them to the top-level list without
 an extra heading. Group headers use the same compact rows and spacing as
 experiments; action buttons appear on hover or keyboard focus (always on touch).
@@ -147,8 +149,9 @@ members are not repeated in the rail; hover or focus a checkbox to see its name.
 The rail ignores the expanded list's search filter and keeps Live,
 Refresh, and Settings available. Expand again to restore the previous width and
 search without changing selection or reloading charts.
-Desktop collapse and mobile management expansion are saved independently in this
-browser and restored on reload. A warning appears if browser storage is unavailable.
+Desktop collapse, sidebar width, and mobile management expansion are saved
+independently in this browser and restored on reload. A warning appears if browser
+storage is unavailable.
 Chart panels resize with the available space without reloading their data.
 Source, details, and remove actions appear when a run is hovered or keyboard
 focused, remain visible while its source menu is open, and are always available
@@ -183,6 +186,9 @@ Each uPlot chart overlays the selected runs with consistent colors, with its
 legend centered above the plot. Values and the hovered step/time appear only in
 that chart's hover tooltip; cursors are not synchronized across charts.
 Each series shows its actual nearest sample, never an interpolated value.
+With EMA smoothing enabled, the original curve remains visible underneath at
+20% opacity in the same color, including in PNG exports. Hover values show the
+smoothed curve, and automatic Y bounds include both curves.
 Experiments with no finite value, or whose sampled range does not include the
 hovered step/time, are omitted. Overlay comparisons also omit empty experiment
 columns and source rows. Tooltips prefer space outside the plot and stay within

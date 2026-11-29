@@ -405,14 +405,18 @@ test("persists independent desktop and mobile panel states and offers mobile run
   await addRun(page, join(directory, "demo", "training"));
   await addRun(page, join(alternate, "other-run"));
   const panel = page.getByRole("complementary", {name: "Runs panel", exact: true});
+  await panel.getByRole("button", {name: "Resize Runs panel", exact: true}).press("Shift+ArrowRight");
+  const width = (await panel.boundingBox())!.width;
   await panel.getByRole("button", {name: "Collapse Runs panel", exact: true}).click();
   await page.reload();
   const expand = panel.getByRole("button", {name: "Expand Runs panel", exact: true});
   await expect(expand).toBeVisible();
   await expect(panel.getByRole("checkbox")).toHaveCount(2);
   await expand.click();
+  expect((await panel.boundingBox())!.width).toBe(width);
   await page.reload();
   await expect(panel.getByRole("button", {name: "Collapse Runs panel", exact: true})).toBeVisible();
+  expect((await panel.boundingBox())!.width).toBe(width);
   await panel.getByLabel("Search runs", {exact: true}).fill("training");
   await panel.getByRole("button", {name: "Collapse Runs panel", exact: true}).click();
   await page.setViewportSize({width: 390, height: 844});
@@ -482,6 +486,8 @@ for (const colorScheme of ["light", "dark"] as const) test(`indicates each refre
   const idleBorder = await chart.evaluate(element => getComputedStyle(element).borderColor);
   const borderIsNeutral = (element: Element) => {
     const context = document.createElement("canvas").getContext("2d")!;
+    context.fillStyle = "#000";
+    context.fillRect(0, 0, 1, 1);
     context.fillStyle = getComputedStyle(element).borderTopColor;
     context.fillRect(0, 0, 1, 1);
     const channels = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);

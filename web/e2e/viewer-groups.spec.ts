@@ -7,13 +7,16 @@ let alternate: string;
 let address: string;
 const {addAggregationRuns} = setupViewer(fixture => {({directory, alternate, address} = fixture);});
 
-async function createGroup(page: Page, name: string) {
+async function createGroup(page: Page, name: string, expand = true) {
   await page.getByRole("button", {name: "Add run directory", exact: true}).hover();
   await page.getByRole("menuitem", {name: "Add experiment group", exact: true}).click();
   const dialog = page.getByRole("dialog", {name: "Add experiment group", exact: true});
   await dialog.getByLabel("Group name", {exact: true}).fill(name);
   await dialog.getByRole("button", {name: "Save", exact: true}).click();
   await expect(dialog).not.toBeVisible();
+  const toggle = page.getByRole("button", {name: `Expand group ${name}`, exact: true});
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  if (expand) await toggle.click();
 }
 
 async function moveToGroup(page: Page, run: string, group: string) {
@@ -21,6 +24,52 @@ async function moveToGroup(page: Page, run: string, group: string) {
   await page.getByRole("menuitem", {name: "Move to group", exact: true}).hover();
   await page.getByRole("menuitem", {name: group, exact: true}).click();
 }
+
+test("groups start collapsed and restore independent expansion after reload and temporary search", async ({page}) => {
+  await page.goto(address);
+  await addRun(page, join(directory, "demo", "training"));
+  await addRun(page, join(alternate, "other-run"));
+  await createGroup(page, "First", false);
+  await createGroup(page, "Second", false);
+  await moveToGroup(page, "training", "First");
+  await moveToGroup(page, "other-run", "Second");
+  const first = page.getByRole("region", {name: "Experiment group First", exact: true});
+  const second = page.getByRole("region", {name: "Experiment group Second", exact: true});
+  await expect(first.locator(".run")).toHaveCount(0);
+  await expect(second.locator(".run")).toHaveCount(0);
+  await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "2,1");
+  await first.getByRole("button", {name: "Expand group First", exact: true}).click();
+  await page.reload();
+  await expect(first.getByRole("checkbox", {name: "training", exact: true})).toBeChecked();
+  await expect(second.getByRole("button", {name: "Expand group Second", exact: true})).toHaveAttribute("aria-expanded", "false");
+  const search = page.getByLabel("Search runs", {exact: true});
+  await search.fill("other-run");
+  await expect(second.getByRole("checkbox", {name: "other-run", exact: true})).toBeVisible();
+  await search.clear();
+  await expect(second.locator(".run")).toHaveCount(0);
+  await first.getByRole("button", {name: "Collapse group First", exact: true}).click();
+  await second.getByRole("button", {name: "Expand group Second", exact: true}).click();
+  await page.getByRole("button", {name: "Collapse Runs panel", exact: true}).click();
+  await page.reload();
+  await page.getByRole("button", {name: "Expand Runs panel", exact: true}).click();
+  await expect(first.getByRole("button", {name: "Expand group First", exact: true})).toHaveAttribute("aria-expanded", "false");
+  await expect(second.getByRole("checkbox", {name: "other-run", exact: true})).toBeChecked();
+});
+
+test("group toggles remain usable and warn when expansion cannot be saved", async ({page}) => {
+  await page.addInitScript(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === "et-run-groups-v1") throw new DOMException("Storage unavailable", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+  });
+  await page.goto(address);
+  await createGroup(page, "Unsaved", false);
+  await expect(page.getByRole("status").filter({hasText: "Unable to save group state"})).toBeVisible();
+  await page.getByRole("button", {name: "Expand group Unsaved", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Collapse group Unsaved", exact: true})).toBeVisible();
+});
 
 test("groups experiments, toggles mixed selections, and dissolves without removing members", async ({page}) => {
   await page.goto(address);

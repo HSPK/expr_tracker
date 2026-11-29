@@ -119,10 +119,10 @@ function LoadedCurve({pageMetrics, metric, active, onMoveStart, onMoveKey, onWid
     {settings.aggregation && !problem && props.runs.filter(run => !run.files.some(file => file.kind === "metrics" && inputs.includes(file.name)))
       .map(run => <p key={run.id} role="status" className="mt-1 text-xs text-amber-600 dark:text-amber-400">No matching sources in {run.name}.</p>)}
     {settings.aggregation && !problem && !curve.pending && !curve.error && !curve.counts.some(count => count > 0) &&
-      <p role="status" className="mt-1 text-xs text-muted-foreground">No finite values for this metric in the selected sources.</p>}
+      <p role="status" className="mt-1 text-xs text-muted-foreground">No finite {settings.smoothing > 0 ? "smoothed " : ""}values for this metric in the selected sources.</p>}
     {settings.aggregation?.mode === "overlay" && !curve.pending && !curve.error && curve.counts.some(count => count > 0) && curve.counts.includes(0) &&
       <p role="status" className="mt-1 text-xs text-muted-foreground">
-        {curve.counts.filter(count => count === 0).length} run/source series have no finite values for this metric.
+        {curve.counts.filter(count => count === 0).length} run/source series have no finite {settings.smoothing > 0 ? "smoothed " : ""}values for this metric.
       </p>}
   </div>;
 }

@@ -8,6 +8,7 @@ export type RunMetadata = Pick<RunDetails, "run" | "metrics" | "rows" | "warning
 export interface CurveSnapshot {
   x: Float64Array;
   series: [Float64Array, Float64Array][];
+  rawSeries: [Float64Array, Float64Array][];
   counts: number[];
   yBounds: [number | null, number | null];
   pending: boolean;
@@ -16,7 +17,7 @@ export interface CurveSnapshot {
   error: string;
   transform: CurveTransform;
 }
-export const emptyCurve: CurveSnapshot = {x: new Float64Array(), series: [], counts: [], yBounds: [null, null], pending: true, nonfinite: 0, warnings: [], error: "", transform: {smoothing: 0, log: false}};
+export const emptyCurve: CurveSnapshot = {x: new Float64Array(), series: [], rawSeries: [], counts: [], yBounds: [null, null], pending: true, nonfinite: 0, warnings: [], error: "", transform: {smoothing: 0, log: false}};
 
 export function sourceKey(run: WorkspaceRun) {
   return JSON.stringify([run.id, run.source]);

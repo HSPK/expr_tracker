@@ -26,6 +26,55 @@ test("adds and compares more than six runs with distinct colors and restores the
   expect(after.runs.map((run: {color: string}) => run.color)).toEqual(colors);
 });
 
+test("paints single-sample experiments without hovering in Auto and Show, including comparisons and EMA", async ({page}) => {
+  const single = join(directory, "single-sample");
+  const comparison = join(directory, "single-sample-comparison");
+  await mkdir(single);
+  await mkdir(comparison);
+  await writeFile(join(single, "metrics.jsonl"), '{"_step":7,"_time":1700000007,"loss":3}\n');
+  await writeFile(join(comparison, "metrics.jsonl"), [0, 5, 10].map((step, index) =>
+    JSON.stringify({_step: step, _time: 1700000000 + step, loss: [1, 2, 4][index]})).join("\n") + "\n");
+  await page.goto(address);
+  await addRun(page, single);
+  const chart = page.locator('[data-metric="loss"]');
+  const paintedPixels = () => chart.evaluate(element => {
+    const canvas = element.querySelector("canvas")!;
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+    return [...element.querySelectorAll('[aria-label="loss legend"] > div > span:first-child')].map(marker => {
+      const rgb = getComputedStyle(marker).backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number);
+      let count = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (pixels[index + 3] > 64 && rgb.every((value, channel) => Math.abs(value - pixels[index + channel]) < 8)) count++;
+      }
+      return count;
+    });
+  });
+  await expect(chart).toHaveAttribute("data-series-points", "1");
+  await expect.poll(async () => (await paintedPixels())[0]).toBeGreaterThan(0);
+  await expect(chart.getByRole("tooltip")).toBeHidden();
+  for (const axis of ["Wall time", "Relative time", "Step"]) {
+    await page.getByRole("tab", {name: axis, exact: true}).click();
+    await expect(chart).toHaveAttribute("data-series-points", "1");
+    await expect.poll(async () => (await paintedPixels())[0]).toBeGreaterThan(0);
+  }
+  for (const mode of ["Show", "Hide", "Auto"]) {
+    if (mode === "Hide") {
+      await addRun(page, comparison);
+      await expect(chart).toHaveAttribute("data-series-points", "1,3");
+      await expect.poll(async () => (await paintedPixels()).every(count => count > 0)).toBe(true);
+    }
+    await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
+    const dialog = page.getByRole("dialog", {name: "Edit chart"});
+    await dialog.getByRole("combobox", {name: "Data points", exact: true}).click();
+    await page.getByRole("option", {name: mode, exact: true}).click();
+    if (mode === "Auto") await dialog.getByLabel("EMA weight", {exact: true}).fill("0.5");
+    await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+    await expect.poll(async () => (await paintedPixels())[0] > 0).toBe(mode !== "Hide");
+    if (mode !== "Show") await expect.poll(async () => (await paintedPixels())[1]).toBeGreaterThan(0);
+    await expect(chart.getByRole("tooltip")).toBeHidden();
+  }
+});
+
 test("hover shows and enlarges each run's nearest actual sample without interpolation", async ({page}) => {
   await page.setViewportSize({width: 1600, height: 1000});
   for (const [name, samples] of [
@@ -448,6 +497,16 @@ test("supports section column counts and per-run relative time alignment", async
 });
 
 test("persists independent chart settings, transforms cached data, and exports PNG", async ({page}) => {
+  await page.addInitScript(() => {
+    const stroke = CanvasRenderingContext2D.prototype.stroke;
+    CanvasRenderingContext2D.prototype.stroke = function(path?: Path2D) {
+      const alphas = new Set((this.canvas.dataset.strokeAlphas ?? "").split(",").filter(Boolean));
+      alphas.add(String(this.globalAlpha));
+      this.canvas.dataset.strokeAlphas = [...alphas].join(",");
+      if (path) stroke.call(this, path);
+      else stroke.call(this);
+    };
+  });
   const root = join(directory, "chart-settings-run");
   await mkdir(root);
   await writeFile(join(root, "metrics.jsonl"), [1, 3, 5].map((loss, index) => JSON.stringify({
@@ -480,6 +539,8 @@ test("persists independent chart settings, transforms cached data, and exports P
   await expect(dialog).not.toBeVisible();
   await expect(loss).toHaveAttribute("data-smoothing", "0.5");
   await expect(loss).toHaveAttribute("data-points", "show");
+  await expect(loss.locator("canvas")).toHaveAttribute("data-stroke-alphas", /(?:^|,)0\.2(?:,|$)/);
+  await expect(loss.locator("canvas")).toHaveAttribute("data-stroke-alphas", /(?:^|,)1(?:,|$)/);
   await hoverCurve(page, "loss");
   await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("3.5");
   await expect(loss.getByRole("tooltip")).toContainText("EMA 0.5");
@@ -524,8 +585,20 @@ test("persists independent chart settings, transforms cached data, and exports P
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(loss).toHaveAttribute("data-smoothing", "0");
   await hoverCurve(page, "loss");
+  await expect(loss.locator("canvas")).not.toHaveAttribute("data-stroke-alphas", /(?:^|,)0\.2(?:,|$)/);
   await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("5");
   await expect.poll(async () => Number(await loss.locator(".uplot").getAttribute("data-y-max"))).toBeGreaterThan(5);
   expect((await loss.locator(".uplot").boundingBox())!.height).toBe(220);
+  await page.getByRole("button", {name: "Settings for log_metric", exact: true}).click();
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
+  await dialog.getByLabel("EMA weight", {exact: true}).fill("0.99");
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await expect(logarithmic).toHaveAttribute("data-series-points", "0");
+  await expect(logarithmic).toHaveAttribute("data-plot-points", "1");
+  await expect(logarithmic.locator("canvas")).toHaveAttribute("data-stroke-alphas", /(?:^|,)0\.2(?:,|$)/);
+  await page.getByRole("button", {name: "Settings for log_metric", exact: true}).click();
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
+  await expect(dialog.getByRole("button", {name: "Export PNG", exact: true})).toBeEnabled();
+  await dialog.getByRole("button", {name: "Cancel", exact: true}).click();
   expect(errors).toEqual([]);
 });

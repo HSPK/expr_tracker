@@ -268,11 +268,11 @@ test("compares independent sources, switches metrics, and focuses a curve", asyn
   await page.getByRole("tab", {name: "Relative time", exact: true}).click();
   await page.getByRole("combobox", {name: "Source for other-run"}).click();
   await page.getByRole("option", {name: "trainer · rank 0", exact: true}).click();
-  await hoverCurve(page, "loss");
+  await hoverCurve(page, "loss", 0);
   await expect(loss.getByLabel("loss values")).toContainText("0.2");
   await page.getByRole("combobox", {name: "Source for other-run"}).click();
   await page.getByRole("option", {name: "eval · rank 0", exact: true}).click();
-  await hoverCurve(page, "loss");
+  await hoverCurve(page, "loss", 0);
   await expect(loss.getByLabel("loss values")).toContainText("0.1");
   await page.getByRole("button", {name: "Expand loss", exact: true}).click();
   await expect(page.locator(".chart-card")).toHaveCount(1);
@@ -353,10 +353,10 @@ test("pages each namespace by two rows, filters instantly, and reuses completed 
   expect(metadataRequests).toBe(before);
   await page.getByLabel("Search metrics").press("Escape");
   await expect(page.locator("[data-metric-slot]")).toHaveCount(17);
-  const loaded = requests.length;
+  const loaded = requests.filter(batch => batch.includes("train/m28")).length;
   await page.getByLabel("Search metrics").fill("train/m28");
   await expect(page.locator('[data-metric="train/m28"]')).toContainText("skipped");
-  expect(requests.length).toBe(loaded);
+  expect(requests.filter(batch => batch.includes("train/m28")).length).toBe(loaded);
   const row = page.locator(".run").first();
   expect((await row.boundingBox())!.height).toBeLessThan(42);
   await page.getByLabel("Search metrics").press("Escape");

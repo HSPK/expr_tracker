@@ -130,14 +130,14 @@ export async function addRun(page: Page, path: string): Promise<void> {
   await expect(dialog).not.toBeVisible();
 }
 
-export async function hoverCurve(page: Page, metric: string): Promise<void> {
+export async function hoverCurve(page: Page, metric: string, fraction = 0.95): Promise<void> {
   const chart = page.locator(`[data-metric="${metric}"]`);
   await expect(chart).not.toHaveAttribute("data-plot-points", "0");
   await expect(page.getByLabel(`Loading ${metric}`, {exact: true})).toHaveCount(0);
   const surface = chart.locator(".u-over");
   await surface.scrollIntoViewIfNeeded();
   const box = (await surface.boundingBox())!;
-  await surface.hover({position: {x: box.width * 0.95, y: box.height / 2}});
+  await surface.hover({position: {x: box.width * fraction, y: box.height / 2}});
   await expect(chart.getByRole("tooltip")).toBeVisible();
 }
 

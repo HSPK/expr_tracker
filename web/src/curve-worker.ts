@@ -45,17 +45,26 @@ function schedule(ids: Iterable<number>) {
       let excluded = 0;
       let min: number | null = null;
       let max: number | null = null;
+      const rawSeries: [Float64Array, Float64Array][] = [];
       const series: [Float64Array, Float64Array][] = histories.map(history => {
         const values = history.series.find(series => series.metric === subscription.metric)?.values ?? [];
         const transformed = transformSeries(history.x, values, subscription.transform);
         excluded += transformed.excluded;
-        if (transformed.yBounds[0] !== null) min = min === null ? transformed.yBounds[0] : Math.min(min, transformed.yBounds[0]);
-        if (transformed.yBounds[1] !== null) max = max === null ? transformed.yBounds[1] : Math.max(max, transformed.yBounds[1]);
+        const bounds = [transformed.yBounds];
+        if (subscription.transform.smoothing > 0) {
+          const raw = transformSeries(history.x, values, {...subscription.transform, smoothing: 0});
+          rawSeries.push(raw.series);
+          bounds.push(raw.yBounds);
+        }
+        for (const [low, high] of bounds) {
+          if (low !== null) min = min === null ? low : Math.min(min, low);
+          if (high !== null) max = max === null ? high : Math.max(max, high);
+        }
         return transformed.series;
       });
-      const x = Float64Array.from([...new Set(series.flatMap(([xs]) => [...xs]))].sort((a, b) => a - b));
+      const x = Float64Array.from([...new Set([...series, ...rawSeries].flatMap(([xs]) => [...xs]))].sort((a, b) => a - b));
       const snapshot: CurveSnapshot = {
-        x, series, counts: series.map(([xs]) => xs.length),
+        x, series, rawSeries, counts: series.map(([xs]) => xs.length),
         yBounds: [min, max],
         pending: selected.some(source => source && ["queued", "running"].includes(source.status)),
         nonfinite: histories.reduce((sum, history) => sum + history.series.filter(series => series.metric === subscription.metric)
@@ -65,7 +74,7 @@ function schedule(ids: Iterable<number>) {
         error: [...new Set(selected.map(source => source?.error).filter(Boolean))].join(" "),
         transform: subscription.transform,
       };
-      self.postMessage({id, snapshot}, {transfer: [x.buffer, ...series.flatMap(([xs, ys]) => [xs.buffer, ys.buffer])]});
+      self.postMessage({id, snapshot}, {transfer: [x.buffer, ...[...series, ...rawSeries].flatMap(([xs, ys]) => [xs.buffer, ys.buffer])]});
     }
     dirty.clear();
   }, 100);
