@@ -160,7 +160,13 @@ pub(super) async fn history(
     tokio::task::spawn_blocking(move || {
         let result = (|| {
             let root = viewer.resolve_root(query_args.root.as_deref())?;
-            let run = viewer.run(&root, &query_args.run)?;
+            let run = viewer.source_run(
+                &root,
+                &query_args.run,
+                query_args.file.as_deref(),
+                query_args.files.as_deref(),
+                query_args.snapshot.as_deref(),
+            )?;
             if query_args.files.is_some() || query_args.aggregation.is_some() {
                 let log = aggregate::sources(&viewer, &run, &query_args, || sender.is_closed())?;
                 return query(&log, &query_args, &metrics, &sender);

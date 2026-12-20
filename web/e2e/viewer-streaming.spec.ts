@@ -1,7 +1,7 @@
 import {test, expect} from "@playwright/test";
 import {appendFile, mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {setupViewer, addRun, hoverCurve, paintedCurvePixels} from "./viewer-fixtures";
+import {setupViewer, addRun, hoverCurve, paintedCurvePixels, inspectRun, setFigureAxis} from "./viewer-fixtures";
 import type {Run} from "../src/api";
 import type {WorkspaceRun} from "../src/metric-chart";
 
@@ -16,11 +16,11 @@ test("starts six independent trajectories before any stream finishes", async ({p
   for (let i = 0; i < 6; i++) {
     const root = join(directory, `parallel-${i}`);
     await mkdir(root);
-    await writeFile(join(root, "metrics.jsonl"), '{"_step":0,"loss":1}\n{"_step":1,"loss":0.5}\n');
+    await writeFile(join(root, "metrics.train-r0.jsonl"), '{"_step":0,"loss":1}\n{"_step":1,"loss":0.5}\n');
     const response = await context.request.get(`${address}/api/runs`, {params: {root}});
     expect(response.ok()).toBe(true);
     const discovered: Run[] = await response.json();
-    runs.push({...discovered[0], color: "#8b9eff", source: "metrics.jsonl"});
+    runs.push({...discovered[0], color: "#8b9eff", source: "metrics.train-r0.jsonl"});
   }
   const workspace = await (await context.request.get(`${address}/api/workspace`)).json();
   expect((await context.request.put(`${address}/api/workspace`, {data: {...workspace, runs, selected: runs.map(run => run.id)}})).ok()).toBe(true);
@@ -52,13 +52,13 @@ test("live appends update existing charts and do not reset the details panel", a
   const initialRequests = historyRequests;
   await page.waitForTimeout(3200);
   expect(historyRequests).toBe(initialRequests);
-  await appendFile(join(directory, "demo", "training", "metrics.jsonl.parts", "00000001.jsonl"),
+  await appendFile(join(directory, "demo", "training", "metrics.train-r0.jsonl.parts", "00000001.jsonl"),
     '{"_step":3,"_time":4,"loss":0.125}\n');
   await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-plot-points", "3", {timeout: 10_000});
   await hoverCurve(page, "loss");
   await expect(page.locator('[data-metric="loss"]').getByLabel("loss values").locator(".font-mono")).toHaveText("0.125", {timeout: 10_000});
   expect(await canvas!.evaluate(node => node.isConnected)).toBe(true);
-  await page.getByRole("button", {name: "Details for training", exact: true}).click();
+  await inspectRun(page, "training");
   await page.getByRole("tab", {name: "Spans", exact: true}).click();
   await expect(page.locator("#span-table")).toContainText("forward");
   await page.waitForTimeout(3200);
@@ -89,7 +89,7 @@ test("reuses completed curves and canvases while scrolling and refreshes changed
   const metrics = groups.flatMap(group => Array.from({length: 4}, (_, index) => `${group}/metric${index}`));
   const root = join(directory, "scroll-reuse");
   await mkdir(root);
-  const file = join(root, "metrics.jsonl");
+  const file = join(root, "metrics.train-r0.jsonl");
   await writeFile(file, Array.from({length: 1001}, (_, step) => JSON.stringify({
     _step: step, ...Object.fromEntries(metrics.map((metric, index) => [metric, Math.sin(step / 20) + index])),
   })).join("\n") + "\n");
@@ -144,7 +144,7 @@ test("streams two runs with 120 metrics and 6001 points without blocking interac
       _step: step, _time: step + 1,
       ...Object.fromEntries(metrics.map((metric, index) => [metric, Math.sin(step / 100) + index + (name === "large-b" ? 0.1 : 0)])),
     }));
-    await writeFile(join(path, "metrics.jsonl"), rows.join("\n") + "\n");
+    await writeFile(join(path, "metrics.train-r0.jsonl"), rows.join("\n") + "\n");
   }
   await page.goto(address);
   await expect(page.getByRole("button", {name: "Live", exact: true})).toHaveAttribute("aria-pressed", "false");
@@ -249,7 +249,7 @@ test("keeps legends above plots and shows hover values only on the current chart
   const legend = (await loss.getByLabel("loss legend").boundingBox())!;
   const plot = (await loss.getByRole("img").boundingBox())!;
   expect(legend.y + legend.height).toBeLessThanOrEqual(plot.y);
-  await page.getByRole("tab", {name: "Relative time", exact: true}).click();
+  await setFigureAxis(page, "loss", "Relative time");
   const peerCursor = await accuracy.locator(".u-cursor-x").getAttribute("style");
   await hoverCurve(page, "loss", 0);
   await expect(loss.getByRole("tooltip")).toContainText("training");

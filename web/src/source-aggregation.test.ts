@@ -9,7 +9,7 @@ it("selects sources by filename or stream-name glob without treating patterns as
   expect(selectedSources(files, {mode: "sum", sources: [], pattern: "rollout-?"})).toEqual(files.slice(0, 2));
   expect(selectedSources(files, {mode: "mean", sources: [], pattern: "metrics.trainer-*.jsonl"})).toEqual([files[3]]);
   expect(selectedSources(files, {mode: "min", sources: [], pattern: "loss[0]"})).toEqual([files[4]]);
-  expect(selectionError([])).toContain("No selected sources");
+  expect(selectionError([])).toContain("No matching sources");
   expect(selectionError(Array.from({length: 129}, (_, index) => String(index)))).toContain("128");
 });
 

@@ -7,6 +7,36 @@ import {createServer} from "node:net";
 
 export type ViewerFixture = {directory: string; address: string; alternate: string; key: string};
 
+export async function inspectRun(page: Page, name: string) {
+  await page.getByRole("button", {name: `Actions for ${name}`, exact: true}).click();
+  await page.getByRole("menuitem", {name: "Info", exact: true}).click();
+}
+
+export async function setFigureSource(page: Page, metric: string, option: string) {
+  await page.locator(`[data-figure-id="${metric}"]`).first().getByRole("button", {name: `Settings for ${metric}`, exact: true}).click();
+  const dialog = page.getByRole("dialog", {name: "Edit chart", exact: true});
+  await dialog.getByRole("combobox", {name: "Figure source", exact: true}).click();
+  await page.getByRole("option", {name: option, exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await expect(dialog).toBeHidden();
+}
+
+export async function setFigureAxis(page: Page, metric: string, axis: string) {
+  await page.locator(`[data-figure-id="${metric}"]`).first().getByRole("button", {name: `Settings for ${metric}`, exact: true}).click();
+  const dialog = page.getByRole("dialog", {name: "Edit chart", exact: true});
+  const tab = dialog.getByRole("tab", {name: "Appearance", exact: true});
+  if (await tab.isVisible()) await tab.click();
+  await dialog.getByRole("combobox", {name: "X axis", exact: true}).click();
+  await page.getByRole("option", {name: axis, exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await expect(dialog).toBeHidden();
+}
+
+export async function removeRun(page: Page, name: string) {
+  await page.getByRole("button", {name: `Actions for ${name}`, exact: true}).click();
+  await page.getByRole("menuitem", {name: "Remove from workspace", exact: true}).click();
+}
+
 export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
   let process: ChildProcess;
   let directory: string;
@@ -17,11 +47,11 @@ export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
   test.beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "et-viewer-browser-"));
     const run = join(directory, "demo", "training");
-    await mkdir(join(run, "metrics.jsonl.parts"), {recursive: true});
-    await writeFile(join(run, "metrics.jsonl"), '{"_step":0,"_time":1,"loss":1}\n{"_step":1,"_time":2,"loss":NaN}\n');
-    await writeFile(join(run, "metrics.jsonl.parts", "00000001.jsonl"), '{"_step":2,"_time":3,"loss":0.25}\n');
+    await mkdir(join(run, "metrics.train-r0.jsonl.parts"), {recursive: true});
+    await writeFile(join(run, "metrics.train-r0.jsonl"), '{"_step":0,"_time":1,"loss":1}\n{"_step":1,"_time":2,"loss":NaN}\n');
+    await writeFile(join(run, "metrics.train-r0.jsonl.parts", "00000001.jsonl"), '{"_step":2,"_time":3,"loss":0.25}\n');
     await writeFile(join(run, "config.json"), '{"learning_rate":0.001}');
-    await writeFile(join(run, "spans.jsonl"), '{"_step":2,"name":"forward","start":3,"dur_ms":4}\n');
+    await writeFile(join(run, "spans.train-r0.jsonl"), '{"_step":2,"name":"forward","start":3,"dur_ms":4}\n');
     alternate = await mkdtemp(join(tmpdir(), "et-viewer-alternate-"));
     await mkdir(join(alternate, "other-run"));
     await writeFile(join(alternate, "other-run", "metrics.trainer.jsonl"), '{"_step":7,"_time":8,"accuracy":0.9,"loss":0.2}\n');
@@ -34,11 +64,16 @@ export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
     }));
     await new Promise<void>((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
     address = `http://127.0.0.1:${port}`;
-    process = spawn(resolve("../.venv/bin/python"), [
+    const isolatedUi = globalThis.process.env.ET_TEST_WEB_DIR;
+    const arguments_ = isolatedUi ? [
+      "-c", "import sys; from expr_tracker import _native; _native.serve(sys.argv[1], sys.argv[2], '127.0.0.1', int(sys.argv[3]), auth_file=sys.argv[4])",
+      directory, isolatedUi, String(port), join(directory, "viewer-auth.json"),
+    ] : [
       "-c", "from expr_tracker.cli import main; main()", "serve",
       "--root", directory, "--port", String(port),
       "--auth-file", join(directory, "viewer-auth.json"),
-    ], {cwd: resolve(".."), stdio: ["ignore", "pipe", "pipe"]});
+    ];
+    process = spawn(resolve("../.venv/bin/python"), arguments_, {cwd: resolve(".."), stdio: ["ignore", "pipe", "pipe"]});
     let diagnostics = "";
     let lastError = "";
     process.stderr?.on("data", chunk => {diagnostics += chunk.toString();});
@@ -67,7 +102,8 @@ export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
     expect(response.status()).toBe(204);
     const workspace = await (await context.request.get(`${address}/api/workspace`)).json();
     expect((await context.request.put(`${address}/api/workspace`, {
-      data: {...workspace, root: directory, runs: [], selected: [], groups: []},
+      data: {...workspace, root: directory, runs: [], selected: [], groups: [], pinned: [], figures: [],
+        layout: {columns: 4, sectionRows: {}, sectionColumns: {}, sectionOrder: {}}},
     })).status()).toBe(200);
   });
 
@@ -84,7 +120,7 @@ export function setupViewer(onReady: (fixture: ViewerFixture) => void) {
     await page.setViewportSize({width: 1600, height: 1200});
     const root = join(directory, name);
     await mkdir(root);
-    await writeFile(join(root, "metrics.jsonl"), JSON.stringify({_step: 0,
+    await writeFile(join(root, "metrics.train-r0.jsonl"), JSON.stringify({_step: 0,
       ...Object.fromEntries(Array.from({length: count}, (_, index) => [`train/m${String(index).padStart(2, "0")}`, index])),
     }) + "\n");
     await page.goto(address);

@@ -119,7 +119,7 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
       </header>
       <div id="runs-panel-content" className="runs-panel-content">{children}</div>
       <div className="runs-panel-rail">{rail}</div>
-      {storageError && <p role="status" className="text-xs text-destructive">Unable to save panel state in this browser. Changes may be lost on reload.</p>}
+      {storageError && <p role="status" className="text-xs text-destructive">Unable to save panel state.</p>}
       <footer className="flex items-center gap-2 border-t border-border/70 pt-2">
         <Button variant={live ? "secondary" : "ghost"} size="sm" aria-label="Live" aria-pressed={live}
           className={`mr-auto ${live ? "text-primary" : "text-muted-foreground"}`}
@@ -130,7 +130,7 @@ export function RunsPanel({children, rail, live, loading, onLiveChange, onRefres
         <ThemeToggle />
         <Button variant="ghost" size="icon" aria-label="Sign out" title="Sign out" onClick={onLogout}><LogOut /></Button>
       </footer>
-      <button type="button" aria-label="Resize Runs panel" title="Drag to resize width. Use Left/Right, or Home to reset."
+      <button type="button" aria-label="Resize Runs panel" title="Resize"
         aria-description="Drag the right edge to resize width, or use Left and Right. Home resets the width. Escape cancels a drag."
         className="runs-panel-resize" onPointerDown={start} onPointerMove={move}
         onPointerUp={finish} onPointerCancel={cancel} onLostPointerCapture={finish} onKeyDown={keyDown} />

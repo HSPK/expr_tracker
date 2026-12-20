@@ -109,7 +109,7 @@ struct Enumeration {
     next_marker: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 struct Blobs {
     #[serde(rename = "Blob", default)]
     files: Vec<Blob>,
@@ -117,7 +117,7 @@ struct Blobs {
     prefixes: Vec<BlobPrefix>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct BlobPrefix {
     name: String,
@@ -143,6 +143,12 @@ struct Properties {
 struct Snapshot {
     directory: Arc<tempfile::TempDir>,
     versions: BTreeMap<String, String>,
+    checked: Option<(Instant, Vec<Run>)>,
+}
+
+struct Listing {
+    checked: Instant,
+    blobs: Blobs,
 }
 
 #[derive(Default)]
@@ -154,6 +160,7 @@ struct State {
 #[derive(Default)]
 pub(super) struct Azure {
     state: Mutex<State>,
+    listings: cache::Cache<String, Listing>,
     snapshots: cache::Cache<String, Snapshot>,
     #[cfg(test)]
     endpoint: Option<String>,
@@ -342,8 +349,71 @@ impl Azure {
     }
 
     pub fn discover(&self, viewer: &Viewer, location: &Location) -> Result<Vec<Run>> {
-        self.snapshots.with_slot(location.uri(), |snapshot| {
-            self.refresh_snapshot(viewer, location, snapshot)
+        self.discover_sources(viewer, location, Some(&[]), false)
+    }
+
+    pub fn cached_source(&self, location: &Location, source: &str, version: &str) -> Result<Option<Run>> {
+        let key = serde_json::to_string(&(location.uri(), Some(vec![source]), false))?;
+        self.snapshots.with_slot(key, |snapshot| {
+            Ok(snapshot.as_ref()
+                .and_then(|snapshot| snapshot.checked.as_ref())
+                .and_then(|(_, runs)| runs.first())
+                .filter(|run| run.version.as_deref() == Some(version))
+                .cloned())
+        })
+    }
+
+    pub fn discover_sources(
+        &self,
+        viewer: &Viewer,
+        location: &Location,
+        sources: Option<&[String]>,
+        full_config: bool,
+    ) -> Result<Vec<Run>> {
+        let started = Instant::now();
+        let mut sources = sources.map(|files| files.to_vec());
+        if let Some(files) = &mut sources {
+            files.sort();
+            files.dedup();
+        }
+        let key = serde_json::to_string(&(location.uri(), &sources, full_config))?;
+        self.snapshots.with_slot(key, |snapshot| {
+            if let Some((checked, runs)) = snapshot.as_ref().and_then(|s| s.checked.as_ref()) {
+                if *checked >= started {
+                    return Ok(runs.clone());
+                }
+            }
+            let runs = self.refresh_snapshot(
+                viewer,
+                location,
+                snapshot,
+                sources.as_deref(),
+                full_config,
+                started,
+            )?;
+            snapshot.as_mut().unwrap().checked = Some((Instant::now(), runs.clone()));
+            Ok(runs)
+        })
+    }
+
+    fn shared_listing(
+        &self,
+        client: &Client,
+        location: &Location,
+        prefix: &str,
+        started: Instant,
+    ) -> Result<Blobs> {
+        let key = serde_json::to_string(&(location.uri(), prefix))?;
+        self.listings.with_slot(key, |previous| {
+            if let Some(listing) = previous.as_ref().filter(|l| l.checked >= started) {
+                return Ok(listing.blobs.clone());
+            }
+            let blobs = self.list(client, location, prefix)?;
+            *previous = Some(Listing {
+                checked: Instant::now(),
+                blobs: blobs.clone(),
+            });
+            Ok(blobs)
         })
     }
 
@@ -352,19 +422,22 @@ impl Azure {
         viewer: &Viewer,
         location: &Location,
         previous: &mut Option<Snapshot>,
+        sources: Option<&[String]>,
+        full_config: bool,
+        started: Instant,
     ) -> Result<Vec<Run>> {
         let client = Self::client(&mut self.state.lock())?;
         let prefix = location.listing_prefix();
-        let listing = self.list(&client, location, &prefix)?;
+        let listing = self.shared_listing(&client, location, &prefix, started)?;
         let mut files = Vec::new();
-        let mut logs = BTreeSet::new();
+        let mut logs = BTreeMap::new();
         for blob in listing.files {
             let name = blob
                 .name
                 .strip_prefix(&prefix)
                 .ok_or_else(|| invalid("Invalid Azure blob prefix"))?;
-            if log_file(name).is_some() {
-                logs.insert(name.to_owned());
+            if let Some(file) = log_file(name) {
+                logs.insert(name.to_owned(), file);
                 files.push(blob);
             } else if name == "config.json"
                 || (name.starts_with("config.") && name.ends_with(".json"))
@@ -372,12 +445,15 @@ impl Azure {
                 files.push(blob);
             }
         }
-        for name in logs {
+        for name in logs.keys() {
             let parts = format!("{prefix}{name}.parts/");
             if !listing.prefixes.iter().any(|entry| entry.name == parts) {
                 continue;
             }
-            for blob in self.list(&client, location, &parts)?.files {
+            for blob in self
+                .shared_listing(&client, location, &parts, started)?
+                .files
+            {
                 let part = blob.name.strip_prefix(&parts).unwrap_or_default();
                 if part.strip_suffix(".jsonl").is_some_and(|n| {
                     !n.is_empty()
@@ -388,8 +464,41 @@ impl Azure {
                 }
             }
         }
+        let selected = match sources {
+            Some(names) => names.to_vec(),
+            None => logs
+                .get("metrics.jsonl")
+                .or_else(|| logs.values().find(|file| file.kind == "metrics"))
+                .map(|file| vec![file.name.clone()])
+                .unwrap_or_default(),
+        };
+        if selected.iter().any(|name| !logs.contains_key(name)) {
+            return Err(Error(
+                StatusCode::NOT_FOUND,
+                "Log source not found in this run".into(),
+            ));
+        }
+        let preferred_config = files
+            .iter()
+            .filter_map(|blob| {
+                blob.name
+                    .strip_prefix(&prefix)
+                    .filter(|name| name.starts_with("config"))
+            })
+            .min_by_key(|name| (identity::priority(name), *name));
+        let downloads: Vec<_> = files
+            .iter()
+            .filter(|blob| {
+                let name = blob.name.strip_prefix(&prefix).unwrap_or_default();
+                (name.starts_with("config") && (full_config || preferred_config == Some(name)))
+                    || selected.iter().any(|source| {
+                        name == source || name.starts_with(&format!("{source}.parts/"))
+                    })
+            })
+            .cloned()
+            .collect();
         let uri = location.uri();
-        let snapshot = sync_snapshot(previous.as_ref(), &prefix, &files, |blob, target| {
+        let snapshot = sync_snapshot(previous.as_ref(), &prefix, &downloads, |blob, target| {
             let mut response = client
                 .get(self.url(location, Some(&blob.name))?)
                 .header("x-ms-date", httpdate::fmt_http_date(SystemTime::now()))
@@ -402,24 +511,38 @@ impl Azure {
             response.copy_to(&mut output).map_err(remote_error)?;
             Ok(())
         })?;
-        let mut runs = viewer.discover(&snapshot.directory.path().canonicalize()?)?;
-        for run in &mut runs {
-            run.id = format!("{:x}", Sha256::digest(uri.as_bytes()));
-            run.root = PathBuf::from(&uri);
-            run.snapshot = Some(snapshot.directory.clone());
-            run.name = location
-                .prefix
-                .rsplit('/')
-                .next()
-                .filter(|n| !n.is_empty())
-                .unwrap_or(&location.container)
-                .into();
-            run.project = location
-                .prefix
-                .rsplit_once('/')
-                .map(|(p, _)| p.rsplit('/').next().unwrap_or(p))
-                .unwrap_or(&location.container)
-                .into();
+        let mut runs = Vec::new();
+        if !logs.is_empty() {
+            let mut run = Run {
+                id: format!("{:x}", Sha256::digest(uri.as_bytes())),
+                root: PathBuf::from(&uri),
+                directory: snapshot.directory.path().canonicalize()?,
+                snapshot: Some(snapshot.directory.clone()),
+                version: Some(format!("{:x}", Sha256::digest(serde_json::to_vec(&snapshot.versions)?))),
+                files: logs.into_values().collect(),
+                bytes: files
+                    .iter()
+                    .filter(|blob| {
+                        let name = blob.name.strip_prefix(&prefix).unwrap_or_default();
+                        log_file(name).is_some() || name.contains(".jsonl.parts/")
+                    })
+                    .map(|blob| blob.properties.size)
+                    .sum(),
+                modified: 0.0,
+                name: location
+                    .prefix
+                    .rsplit('/')
+                    .next()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&location.container)
+                    .into(),
+                project: location
+                    .prefix
+                    .rsplit_once('/')
+                    .map(|(p, _)| p.rsplit('/').next().unwrap_or(p))
+                    .unwrap_or(&location.container)
+                    .into(),
+            };
             let mut configs: Vec<_> = files
                 .iter()
                 .filter_map(|blob| blob.name.strip_prefix(&prefix))
@@ -442,6 +565,7 @@ impl Azure {
                 .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs_f64())
                 .fold(0.0, f64::max);
+            runs.push(run);
         }
         *previous = Some(snapshot);
         Ok(runs)
@@ -462,6 +586,7 @@ fn sync_snapshot(
         return Ok(Snapshot {
             directory: old.directory.clone(),
             versions,
+            checked: None,
         });
     }
     let directory = Arc::new(tempfile::tempdir()?);
@@ -496,6 +621,7 @@ fn sync_snapshot(
     Ok(Snapshot {
         directory,
         versions,
+        checked: None,
     })
 }
 

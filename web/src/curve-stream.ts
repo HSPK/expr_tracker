@@ -16,7 +16,7 @@ export function isRetryable(error: unknown) {
 }
 
 export function curveErrorMessage(error: unknown) {
-  return isRetryable(error) ? "Connection interrupted while loading curves. Retry to reconnect." :
+  return isRetryable(error) ? "Connection interrupted." :
     error instanceof Error ? error.message : String(error);
 }
 

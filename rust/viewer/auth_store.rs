@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 
 pub(super) const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
+const MAX_SAVED_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Session {
@@ -18,6 +19,12 @@ struct Saved {
     sessions: Vec<Session>,
     #[serde(default)]
     workspace: workspace::Workspace,
+    #[serde(default)]
+    default_workspace: workspace::WorkspaceSummary,
+    #[serde(default)]
+    workspaces: Vec<workspace::SavedWorkspace>,
+    #[serde(default)]
+    catalog_revision: u64,
 }
 
 pub(super) struct AuthStore {
@@ -48,10 +55,13 @@ fn reject_symlink(path: &Path) -> io::Result<()> {
 impl AuthStore {
     pub(super) fn open(path: Option<PathBuf>, key: String) -> io::Result<Self> {
         let mut saved = Saved {
-            version: 1,
+            version: 2,
             key,
             sessions: Vec::new(),
             workspace: workspace::Workspace::default(),
+            default_workspace: workspace::WorkspaceSummary::default(),
+            workspaces: Vec::new(),
+            catalog_revision: 0,
         };
         let mut lock = None;
         let path = path
@@ -93,7 +103,7 @@ impl AuthStore {
                 lock = Some(file);
                 if path.exists() {
                     let file = File::open(&path)?;
-                    if file.metadata()?.len() > 1024 * 1024 {
+                    if file.metadata()?.len() > MAX_SAVED_BYTES {
                         return Err(invalid_state());
                     }
                     #[cfg(unix)]
@@ -101,13 +111,13 @@ impl AuthStore {
                         use std::os::unix::fs::PermissionsExt;
                         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
                     }
-                    saved = serde_json::from_reader(file.take(1024 * 1024 + 1))
+                    saved = serde_json::from_reader(file.take(MAX_SAVED_BYTES + 1))
                         .map_err(|_| invalid_state())?;
                 }
                 Ok(path)
             })
             .transpose()?;
-        if saved.version != 1
+        if ![1, 2].contains(&saved.version)
             || saved.key.is_empty()
             || saved.key.len() > 256
             || saved.sessions.len() > 128
@@ -119,6 +129,20 @@ impl AuthStore {
             return Err(invalid_state());
         }
         saved.workspace.validate().map_err(|_| invalid_state())?;
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        if saved.default_workspace.id != "default" || saved.catalog_revision >= (1u64 << 53) {
+            return Err(invalid_state());
+        }
+        for summary in std::iter::once(&saved.default_workspace).chain(saved.workspaces.iter().map(|entry| &entry.summary)) {
+            if !summary.valid() || !ids.insert(&summary.id) || !names.insert(&summary.name) {
+                return Err(invalid_state());
+            }
+        }
+        for entry in &saved.workspaces {
+            entry.workspace.validate().map_err(|_| invalid_state())?;
+        }
+        saved.version = 2;
         let store = Self {
             data: Mutex::new(saved),
             path,
@@ -134,6 +158,9 @@ impl AuthStore {
         if let Some(path) = &self.path {
             let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             serde_json::to_writer(&mut temporary, data).map_err(|_| invalid_state())?;
+            if temporary.as_file().metadata()?.len() > MAX_SAVED_BYTES {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Saved workspaces exceed the 32 MiB state limit"));
+            }
             temporary.flush()?;
             temporary.as_file().sync_all()?;
             temporary.persist(path).map_err(|error| error.error)?;
@@ -149,26 +176,137 @@ impl AuthStore {
     }
 
     pub(super) fn workspace(&self) -> workspace::Workspace {
-        self.data.lock().workspace.clone()
+        let data = self.data.lock();
+        Self::workspace_view(&data, &data.workspace, &data.default_workspace.id)
     }
 
-    pub(super) fn save_workspace(&self, mut workspace: workspace::Workspace) -> Result<workspace::Workspace> {
-        workspace.validate()?;
-        let mut data = self.data.lock();
-        if workspace.revision != data.workspace.revision {
+    pub(super) fn workspace_by_id(&self, id: Option<&str>) -> Result<workspace::Workspace> {
+        let data = self.data.lock();
+        let id = id.unwrap_or(&data.default_workspace.id);
+        Ok(Self::workspace_view(&data, Self::workspace_data(&data, id)?, id))
+    }
+
+    fn workspace_data<'a>(data: &'a Saved, id: &str) -> Result<&'a workspace::Workspace> {
+        if id == data.default_workspace.id {return Ok(&data.workspace);}
+        data.workspaces.iter().find(|entry| entry.summary.id == id).map(|entry| &entry.workspace)
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Workspace not found".into()))
+    }
+
+    fn workspace_data_mut<'a>(data: &'a mut Saved, id: &str) -> Result<&'a mut workspace::Workspace> {
+        if id == data.default_workspace.id {return Ok(&mut data.workspace);}
+        data.workspaces.iter_mut().find(|entry| entry.summary.id == id).map(|entry| &mut entry.workspace)
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Workspace not found".into()))
+    }
+
+    fn workspace_view(data: &Saved, state: &workspace::Workspace, id: &str) -> workspace::Workspace {
+        let mut workspace = state.clone();
+        workspace.id = Some(id.to_owned());
+        workspace.catalog_revision = data.catalog_revision;
+        workspace.workspaces = std::iter::once(data.default_workspace.clone())
+            .chain(data.workspaces.iter().map(|entry| entry.summary.clone())).collect();
+        workspace
+    }
+
+    fn check_revision(workspace: &workspace::Workspace, revision: u64) -> Result<u64> {
+        if revision != workspace.revision {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "Workspace changed in another browser. Shared runs have been reloaded; please try again.".into(),
             ));
         }
-        workspace.revision = workspace.revision.checked_add(1)
-            .filter(|revision| *revision < (1u64 << 53))
-            .ok_or_else(|| invalid("Workspace revision limit reached"))?;
+        revision.checked_add(1).filter(|revision| *revision < (1u64 << 53))
+            .ok_or_else(|| invalid("Workspace revision limit reached"))
+    }
+
+    pub(super) fn save_workspace(&self, mut workspace: workspace::Workspace) -> Result<workspace::Workspace> {
+        workspace.validate()?;
+        let mut data = self.data.lock();
+        let id = workspace.id.clone().unwrap_or_else(|| data.default_workspace.id.clone());
+        let previous = Self::workspace_data(&data, &id)?;
+        let revision = Self::check_revision(previous, workspace.revision)?;
+        if workspace.pinned.is_none() {
+            workspace.pinned = previous.pinned.clone();
+        }
+        if workspace.figures.is_none() {
+            workspace.figures = previous.figures.clone();
+        }
+        if workspace.layout.is_none() {
+            workspace.layout = previous.layout.clone();
+        }
+        workspace.preserve_group_options(previous);
+        workspace.revision = revision;
+        workspace.id = None;
+        workspace.workspaces.clear();
+        workspace.catalog_revision = 0;
         let mut next = data.clone();
-        next.workspace = workspace.clone();
+        *Self::workspace_data_mut(&mut next, &id)? = workspace;
         self.persist(&next)?;
         *data = next;
-        Ok(workspace)
+        Ok(Self::workspace_view(&data, Self::workspace_data(&data, &id)?, &id))
+    }
+
+    pub(super) fn change_workspace(&self, action: workspace::WorkspaceAction) -> Result<workspace::Workspace> {
+        use workspace::{SavedWorkspace, WorkspaceChange, WorkspaceSummary};
+        let mut data = self.data.lock();
+        let source = action.workspace.as_deref().unwrap_or(&data.default_workspace.id);
+        let revision = Self::check_revision(Self::workspace_data(&data, source)?, action.revision)?;
+        if action.layout.as_ref().is_some_and(|layout| !layout.valid()) {
+            return Err(invalid("Invalid workspace layout"));
+        }
+        let mut next = data.clone();
+        let source_state = Self::workspace_data_mut(&mut next, source)?;
+        if let Some(layout) = action.layout {
+            source_state.layout = Some(layout);
+        }
+        source_state.revision = revision;
+        let creating = matches!(&action.change, WorkspaceChange::Create { .. });
+        let destination;
+        match action.change {
+            WorkspaceChange::Create { name } | WorkspaceChange::Rename { name } => {
+                let name = name.trim().to_owned();
+                if next.workspaces.iter().any(|entry| entry.summary.name == name && (creating || entry.summary.id != source))
+                    || (next.default_workspace.name == name && (creating || source != next.default_workspace.id))
+                {
+                    return Err(invalid("A workspace with this name already exists"));
+                }
+                let id = if creating {
+                    let mut random = [0u8; 16];
+                    getrandom::fill(&mut random).map_err(io::Error::other)?;
+                    random.iter().map(|byte| format!("{byte:02x}")).collect()
+                } else {
+                    source.to_owned()
+                };
+                let summary = WorkspaceSummary { id, name };
+                if !summary.valid() {
+                    return Err(invalid("Workspace names must contain 1-200 characters without control characters"));
+                }
+                if creating {
+                    let mut state = Self::workspace_data(&next, source)?.clone();
+                    state.revision = 0;
+                    next.workspaces.push(SavedWorkspace {
+                        summary: summary.clone(), workspace: state,
+                    });
+                } else if source == next.default_workspace.id {
+                    next.default_workspace = summary.clone();
+                } else {
+                    next.workspaces.iter_mut().find(|entry| entry.summary.id == source).unwrap().summary = summary.clone();
+                }
+                destination = summary.id;
+                next.catalog_revision = next.catalog_revision.checked_add(1).filter(|value| *value < (1u64 << 53))
+                    .ok_or_else(|| invalid("Workspace catalog revision limit reached"))?;
+            }
+            WorkspaceChange::SaveTo { id, target_revision } => {
+                if id == source {return Err(invalid("Choose a different destination workspace"));}
+                let revision = Self::check_revision(Self::workspace_data(&data, &id)?, target_revision)?;
+                let mut state = Self::workspace_data(&next, source)?.clone();
+                state.revision = revision;
+                *Self::workspace_data_mut(&mut next, &id)? = state;
+                destination = id;
+            }
+        }
+        self.persist(&next)?;
+        *data = next;
+        Ok(Self::workspace_view(&data, Self::workspace_data(&data, &destination)?, &destination))
     }
 
     pub(super) fn contains_at(&self, token: &str, now: u64) -> bool {

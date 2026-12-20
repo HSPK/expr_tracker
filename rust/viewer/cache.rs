@@ -1,16 +1,17 @@
-use super::{Arc, HashMap, Mutex, Result};
+use super::{Arc, Mutex, Result};
+use indexmap::IndexMap;
 use parking_lot::Condvar;
 use std::hash::Hash;
 
 pub(super) struct Cache<K, T> {
-    pub entries: Mutex<HashMap<K, Arc<Mutex<Option<T>>>>>,
+    pub entries: Mutex<IndexMap<K, Arc<Mutex<Option<T>>>>>,
     available: Condvar,
 }
 
 impl<K, T> Default for Cache<K, T> {
     fn default() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Mutex::new(IndexMap::new()),
             available: Condvar::new(),
         }
     }
@@ -39,8 +40,9 @@ impl<K: Eq + Hash + Clone, T> Cache<K, T> {
         let mut entries = self.entries.lock();
         let mut evicted = None;
         let slot = loop {
-            if let Some(slot) = entries.get(&key) {
-                break slot.clone();
+            if let Some(slot) = entries.shift_remove(&key) {
+                entries.insert(key.clone(), slot.clone());
+                break slot;
             }
             if entries.len() >= 32 {
                 let idle = entries
@@ -52,7 +54,7 @@ impl<K: Eq + Hash + Clone, T> Cache<K, T> {
                     .or_else(|| idle.into_iter().next())
                     .map(|(key, _)| key.clone());
                 if let Some(old) = candidate {
-                    evicted = entries.remove(&old);
+                    evicted = entries.shift_remove(&old);
                 } else {
                     self.available.wait(&mut entries);
                     continue;
@@ -78,6 +80,34 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn recently_used_idle_entries_survive_capacity_eviction() {
+        let cache = Cache::<usize, usize>::default();
+        for key in 0..32 {
+            cache
+                .with_slot(key, |value| {
+                    *value = Some(key);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let oldest = *cache.entries.lock().keys().next().unwrap();
+        cache
+            .with_slot(oldest, |value| {
+                assert_eq!(*value, Some(oldest));
+                Ok(())
+            })
+            .unwrap();
+        cache
+            .with_slot(32, |value| {
+                *value = Some(32);
+                Ok(())
+            })
+            .unwrap();
+        assert!(cache.entries.lock().contains_key(&oldest));
+        assert_eq!(cache.entries.lock().len(), 32);
+    }
 
     #[test]
     fn full_cache_waits_for_an_idle_slot_without_evicting_active_work() {

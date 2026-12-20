@@ -1,6 +1,12 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {get, put} from "./api";
 import type {WorkspaceRun} from "./metric-chart";
+import type {WorkspaceFigure} from "./figures";
+import type {ChartLayout} from "./chart-layout";
+
+export type WorkspaceLayout = Omit<ChartLayout, "pinned">;
+export interface WorkspaceSummary {id: string; name: string}
+export type WorkspaceChange = {action: "create" | "rename"; name: string} | {action: "switch" | "save_to"; id: string};
 
 export interface GroupStyle {
   color: string;
@@ -11,31 +17,53 @@ export interface WorkspaceGroup {
   id: string;
   name: string;
   style?: GroupStyle;
+  merge?: boolean;
 }
 
 export interface Workspace {
   revision: number;
+  id?: string;
+  catalogRevision?: number;
+  workspaces?: WorkspaceSummary[];
+  layout?: WorkspaceLayout | null;
   root: string | null;
   runs: WorkspaceRun[];
   selected: string[];
   groups: WorkspaceGroup[];
+  pinned: string[] | null;
+  figures: WorkspaceFigure[] | null;
 }
 
-export async function loadWorkspace(signal?: AbortSignal): Promise<Workspace> {
-  const value = await get<Workspace>("/api/workspace", {}, signal);
-  return {...value, groups: value.groups ?? []};
+function normalizeWorkspace(value: Workspace): Workspace {
+  return {...value, groups: value.groups ?? [], pinned: value.pinned ?? null, figures: value.figures ?? null};
 }
 
-export function saveWorkspace(workspace: Workspace, signal?: AbortSignal): Promise<Workspace> {
-  return put<Workspace>("/api/workspace", {
+export async function loadWorkspace(signal?: AbortSignal, id?: string): Promise<Workspace> {
+  return normalizeWorkspace(await get<Workspace>("/api/workspace", {workspace: id === "default" ? undefined : id}, signal));
+}
+
+export async function saveWorkspace(workspace: Workspace, signal?: AbortSignal): Promise<Workspace> {
+  return normalizeWorkspace(await put<Workspace>("/api/workspace", {
     revision: workspace.revision, root: workspace.root,
+    id: workspace.id, layout: workspace.layout,
     runs: workspace.runs.map(({id, root, name, project, bytes, modified, files, color, source, alias, groupId}) =>
       ({id, root, name, project, bytes, modified, color, source, alias, groupId,
         files: files.map(({name, kind, stream, rank}) => ({name, kind, stream, rank}))})),
     selected: workspace.selected,
-    groups: workspace.groups.map(({id, name, style}) => ({id, name,
+    pinned: workspace.pinned,
+    figures: workspace.figures,
+    groups: workspace.groups.map(({id, name, style, merge}) => ({id, name, merge,
       style: style ? {color: style.color, label: style.label} : undefined})),
-  }, signal);
+  }, signal));
+}
+
+export async function changeWorkspace(workspace: Workspace, change: WorkspaceChange, signal?: AbortSignal): Promise<Workspace> {
+  if (change.action === "switch") return loadWorkspace(signal, change.id);
+  const destination = change.action === "save_to" ? await loadWorkspace(signal, change.id) : undefined;
+  return normalizeWorkspace(await put<Workspace>("/api/workspaces", {
+    ...change, workspace: workspace.id, revision: workspace.revision, layout: workspace.layout,
+    target_revision: destination?.revision,
+  }, signal));
 }
 
 export function setGroupVisibility(workspace: Workspace, groupId: string, visible: boolean): Workspace {
@@ -49,7 +77,7 @@ export function dissolveGroup(workspace: Workspace, groupId: string): Workspace 
     runs: workspace.runs.map(run => run.groupId === groupId ? {...run, groupId: undefined} : run)};
 }
 
-export function useWorkspace() {
+export function useWorkspace(initialLayout?: WorkspaceLayout) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -58,21 +86,25 @@ export function useWorkspace() {
   const writing = useRef(false);
   const reading = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
+  const selected = useRef(new URLSearchParams(location.search).get("workspace") ?? "default");
 
   const accept = useCallback((next: Workspace) => {
-    if (!current.current || next.revision > current.current.revision) {
-      current.current = next;
-      setWorkspace(next);
+    if (!current.current || next.id !== current.current.id || next.revision > current.current.revision ||
+        (next.catalogRevision ?? 0) > (current.current.catalogRevision ?? 0)) {
+      const accepted = {...next, layout: next.layout ?? initialLayout};
+      current.current = accepted;
+      setWorkspace(accepted);
     }
-  }, []);
+  }, [initialLayout]);
 
   const refresh = useCallback(async () => {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || reading.current || writing.current) return;
     reading.current = true;
+    const id = selected.current;
     try {
-      const next = await loadWorkspace(signal);
-      if (!signal.aborted) {accept(next); setLoadError("");}
+      const next = await loadWorkspace(signal, id);
+      if (!signal.aborted && selected.current === id) {accept(next); setLoadError("");}
     } catch (error) {
       if (!signal.aborted) setLoadError(String(error));
     } finally {reading.current = false;}
@@ -94,17 +126,29 @@ export function useWorkspace() {
     };
   }, [refresh]);
 
-  const update = useCallback(async (change: (previous: Workspace) => Workspace): Promise<boolean> => {
+  const write = useCallback(async (operation: (previous: Workspace, signal: AbortSignal) => Promise<Workspace>,
+    optimistic?: (previous: Workspace) => Workspace): Promise<boolean> => {
     const signal = lifetime.current?.signal;
     if (!current.current || !signal || signal.aborted || writing.current) return false;
+    if (workspace?.id !== current.current.id) {
+      setSaveError("Workspace changed. Retry.");
+      return false;
+    }
     writing.current = true;
     setSaving(true);
     setSaveError("");
-    const next = change(current.current);
-    setWorkspace(next);
     try {
-      const saved = await saveWorkspace(next, signal);
+      const next = optimistic ? optimistic(current.current) : current.current;
+      if (optimistic) setWorkspace(next);
+      const saved = await operation(next, signal);
       if (signal.aborted) return false;
+      if (saved.id && saved.id !== selected.current) {
+        const url = new URL(location.href);
+        if (saved.id === "default") url.searchParams.delete("workspace");
+        else url.searchParams.set("workspace", saved.id);
+        history.replaceState(history.state, "", url);
+        selected.current = saved.id;
+      }
       accept(saved);
       return true;
     } catch (error) {
@@ -120,8 +164,13 @@ export function useWorkspace() {
         void refresh();
       }
     }
-  }, [accept, refresh]);
+  }, [accept, refresh, workspace?.id]);
 
-  return {workspace, saving, update, error: saveError || loadError,
+  const update = useCallback((change: (previous: Workspace) => Workspace) =>
+    write((next, signal) => saveWorkspace(next, signal), change), [write]);
+  const change = useCallback((action: WorkspaceChange) =>
+    write((previous, signal) => changeWorkspace(previous, action, signal)), [write]);
+
+  return {workspace, saving, update, change, error: saveError || loadError,
     reload: () => {setSaveError(""); void refresh();}};
 }

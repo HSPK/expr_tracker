@@ -9,17 +9,18 @@ pub(super) struct CachedIdentity {
     value: Option<(String, Option<String>)>,
 }
 
+pub(super) fn priority(name: &str) -> u8 {
+    match name {
+        "config.json" => 0,
+        "config.trainer-r0.json" => 1,
+        _ => 2,
+    }
+}
+
 pub(super) fn read(viewer: &Viewer, configs: &mut [PathBuf]) -> Option<(String, Option<String>)> {
     configs.sort_by_key(|path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        (
-            match name.as_ref() {
-                "config.json" => 0,
-                "config.trainer-r0.json" => 1,
-                _ => 2,
-            },
-            name.into_owned(),
-        )
+        (priority(&name), name.into_owned())
     });
     let path = configs.first()?;
     let metadata = path.metadata().ok()?;

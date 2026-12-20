@@ -48,20 +48,13 @@ pub(super) fn sources(
     query: &HistoryQuery,
     cancelled: impl Fn() -> bool,
 ) -> Result<CachedLog> {
-    let files: Vec<String> = serde_json::from_str(
-        query
-            .files
-            .as_deref()
-            .ok_or_else(|| invalid("Source aggregation requires files"))?,
-    )?;
+    let files = selected_sources(None, query.files.as_deref())?
+        .ok_or_else(|| invalid("Source aggregation requires files"))?;
     let mode = query.aggregation.as_deref().unwrap_or("");
     if query.file.is_some() || !["sum", "mean", "max", "min"].contains(&mode) {
         return Err(invalid(
             "Choose sum, mean, max or min with files, not a single file",
         ));
-    }
-    if files.is_empty() || files.len() > 128 {
-        return Err(invalid("Select between 1 and 128 metric sources per run"));
     }
     let paths = files
         .iter()

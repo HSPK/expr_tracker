@@ -33,7 +33,7 @@ export function RunColorPicker({name, color, disabled, open, onOpenChange, onSav
     const saved = await onSave(next);
     setBusy(false);
     if (saved) onOpenChange(false);
-    else setError("Unable to save color. Try again.");
+    else setError("Unable to save color.");
   }
   return <Popover.Root open={open} onOpenChange={value => {if (!busy) onOpenChange(value);}}>
     <Popover.Trigger asChild>

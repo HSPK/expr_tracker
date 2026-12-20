@@ -1,13 +1,134 @@
-import {test, expect} from "@playwright/test";
+import {test, expect, type Page} from "@playwright/test";
 import {mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {setupViewer, addRun, hoverCurve, chartOrder, startChartDrag, dropChart} from "./viewer-fixtures";
+import {setupViewer, addRun, hoverCurve, chartOrder, startChartDrag, dropChart, inspectRun, setFigureSource, setFigureAxis} from "./viewer-fixtures";
 
 let directory: string;
 let address: string;
 let alternate: string;
 let key: string;
 const {reorderRun} = setupViewer(fixture => { ({directory, address, alternate, key} = fixture); });
+
+async function interactionChart(page: Page, name: string) {
+  const root = join(directory, name);
+  await mkdir(root);
+  await writeFile(join(root, "metrics.train-r0.jsonl"), Array.from({length: 101}, (_, step) =>
+    JSON.stringify({_step: step, "train/policy_loss": Math.sin(step / 10)})).join("\n") + "\n");
+  await page.goto(address);
+  await addRun(page, root);
+  const chart = page.locator('[data-metric="train/policy_loss"]');
+  await expect(chart).toHaveAttribute("data-series-points", "101");
+  return chart;
+}
+
+test("keeps chart headers minimal, copies full names and hides tips over legends", async ({page, context}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: address});
+  const chart = await interactionChart(page, "copy-chart-name");
+  await expect(chart).not.toContainText("train rank 0");
+  await expect(chart).not.toContainText("· Step");
+  await chart.click({button: "right"});
+  await page.getByRole("menuitem", {name: "Copy chart name", exact: true}).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("train/policy_loss");
+  await hoverCurve(page, "train/policy_loss");
+  const legend = chart.getByLabel("train/policy_loss legend", {exact: true});
+  await expect(legend.locator("[title]")).toHaveCount(0);
+  await legend.hover();
+  await expect(chart.getByRole("tooltip")).toBeHidden();
+});
+
+test("copies chart names without the async clipboard API and reports denied access", async ({page, context}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: address});
+  await page.addInitScript(() => {
+    const copy = document.execCommand.bind(document);
+    Object.defineProperty(navigator, "clipboard", {value: undefined, configurable: true});
+    Object.defineProperty(document, "execCommand", {configurable: true, value: (command: string) => {
+      const input = document.activeElement;
+      if (command !== "copy" || !(input instanceof HTMLTextAreaElement)) return false;
+      (window as Window & {copiedChartName: string}).copiedChartName = input.value;
+      return copy(command);
+    }});
+  });
+  const chart = await interactionChart(page, "copy-chart-fallback");
+  await chart.click({button: "right"});
+  await page.getByRole("menuitem", {name: "Copy chart name", exact: true}).click();
+  expect(await page.evaluate(() => (window as Window & {copiedChartName: string}).copiedChartName)).toBe("train/policy_loss");
+  await expect(chart.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await page.evaluate(() => Object.defineProperty(document, "execCommand", {value: () => false}));
+  await chart.click({button: "right"});
+  await page.getByRole("menuitem", {name: "Copy chart name", exact: true}).click();
+  await expect(chart.getByRole("alert")).toContainText("Unable to copy the chart name");
+  await expect(page.locator("textarea")).toHaveCount(0);
+});
+
+test("tracks selection past every axis, coalesces moves and releases or cancels cleanly", async ({page}) => {
+  await page.setViewportSize({width: 1500, height: 1000});
+  const chart = await interactionChart(page, "selection-boundaries");
+  const plot = chart.locator(".uplot");
+  const over = chart.locator(".u-over");
+  const selection = chart.locator(".u-select");
+  const box = (await over.boundingBox())!;
+  const start = {x: box.x + box.width * 0.25, y: box.y + box.height * 0.25};
+  const width = () => selection.evaluate(element => parseFloat((element as HTMLElement).style.width));
+  const height = () => selection.evaluate(element => parseFloat((element as HTMLElement).style.height));
+  await hoverCurve(page, "train/policy_loss");
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await expect(plot).toHaveAttribute("data-selecting", "true");
+  await expect(chart.getByRole("tooltip")).toBeHidden();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height + 30);
+  await expect.poll(width).toBeGreaterThan(box.width * 0.3);
+  await page.mouse.move(box.x + box.width * 0.85, box.y + box.height + 30);
+  await expect.poll(width).toBeGreaterThan(box.width * 0.55);
+  await expect.poll(height).toBeLessThanOrEqual(box.height * 0.75 + 1);
+  await page.mouse.move(box.x - 30, box.y + box.height * 0.6);
+  await expect.poll(height).toBeLessThan(box.height * 0.4);
+  await page.mouse.move(box.x - 30, box.y + box.height * 0.9);
+  await expect.poll(height).toBeGreaterThan(box.height * 0.6);
+  await expect.poll(width).toBeLessThanOrEqual(box.width * 0.25 + 1);
+  await page.mouse.move(box.x + box.width + 30, box.y + box.height * 0.7);
+  await expect.poll(width).toBeGreaterThan(box.width * 0.7);
+  await expect.poll(width).toBeLessThanOrEqual(box.width * 0.75 + 1);
+  await page.mouse.move(box.x + box.width * 0.7, box.y - 30);
+  await expect.poll(height).toBeLessThanOrEqual(box.height * 0.25 + 1);
+  await expect.poll(width).toBeLessThan(box.width * 0.5);
+  const mutations = await selection.evaluate(async (element, bounds) => {
+    let changes = 0;
+    const observer = new MutationObserver(records => {changes += records.length;});
+    observer.observe(element, {attributes: true, attributeFilter: ["style"]});
+    for (let index = 0; index < 200; index++) document.dispatchEvent(new MouseEvent("mousemove", {
+      clientX: bounds.x + bounds.width * (0.5 + index / 1000), clientY: bounds.y + bounds.height + 30, buttons: 1,
+    }));
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    observer.disconnect();
+    return changes;
+  }, box);
+  expect(mutations).toBeGreaterThan(0);
+  expect(mutations).toBeLessThanOrEqual(8);
+  await page.mouse.move(box.x + box.width * 0.5, box.y - 30);
+  await page.mouse.up();
+  await expect(plot).not.toHaveAttribute("data-selecting");
+  await expect.poll(width).toBe(0);
+  await expect.poll(async () => Number(await plot.getAttribute("data-x-min"))).toBeGreaterThan(0);
+  await expect.poll(async () => Number(await plot.getAttribute("data-x-max"))).toBeLessThan(100);
+  await over.dblclick();
+  await expect(plot).toHaveAttribute("data-x-min", "0");
+  await expect(plot).toHaveAttribute("data-x-max", "100");
+  for (const cancel of ["Escape", "blur"]) {
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.8);
+    await expect.poll(width).toBeGreaterThan(0);
+    if (cancel === "Escape") await page.keyboard.press("Escape");
+    else await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(plot).not.toHaveAttribute("data-selecting");
+    await expect.poll(width).toBe(0);
+    await page.mouse.up();
+    await expect(plot).toHaveAttribute("data-x-min", "0");
+    await expect(plot).toHaveAttribute("data-x-max", "100");
+  }
+  await hoverCurve(page, "train/policy_loss");
+});
 
 test("plots open axes with outward ticks, balanced label margins and unclipped X endpoints", async ({page}) => {
   await page.addInitScript(() => {
@@ -68,7 +189,7 @@ test("plots open axes with outward ticks, balanced label margins and unclipped X
   await mkdir(root);
   const loss = new Map([[3, 0.1], [11, 0.2], [26, 0.3], [47, 0.4]]);
   const zeroBased = new Map([[0, 0.1], [100, 1.3], [200, 2.1], [239, 2.3]]);
-  await writeFile(join(root, "metrics.jsonl"), [0, 3, 11, 26, 47, 100, 200, 239].map(step =>
+  await writeFile(join(root, "metrics.train-r0.jsonl"), [0, 3, 11, 26, 47, 100, 200, 239].map(step =>
     JSON.stringify({_step: step, _time: 1700000000 + step * 30, "train/loss": loss.get(step),
       "train/zero_based": zeroBased.get(step)})).join("\n") + "\n");
   await page.setViewportSize({width: 1600, height: 1000});
@@ -114,9 +235,9 @@ test("plots open axes with outward ticks, balanced label margins and unclipped X
       outwardYTicks.length > 1 && outwardXTicks.length > 1 && left / ratio < 55 &&
       leftMargin >= 3 && leftMargin <= 6 && Math.abs(leftMargin - rightMargin) <= 2;
   })).toBe(true);
-  await page.getByRole("tab", {name: "Relative time", exact: true}).click();
+  await setFigureAxis(page, "train/loss", "Relative time");
   await expectLabels(["1.5 min", "23.5 min"]);
-  await page.getByRole("tab", {name: "Wall time", exact: true}).click();
+  await setFigureAxis(page, "train/loss", "Wall time");
   const times = await page.evaluate(() => [3, 47].map(step =>
     new Intl.DateTimeFormat(undefined, {hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false})
       .format(new Date((1700000000 + step * 30) * 1000))));
@@ -146,14 +267,17 @@ test("run and chart actions appear on hover or keyboard focus and remain availab
   await expect(actions).toHaveCSS("opacity", "0");
   await row.hover();
   await expect(actions).toHaveCSS("opacity", "1");
-  await row.getByRole("combobox", {name: "Source for training", exact: true}).click();
+  await expect(actions.getByRole("button")).toHaveCount(2);
+  await row.getByRole("button", {name: "Actions for training", exact: true}).click();
   await page.mouse.move(1200, 20);
   await expect(actions).toHaveCSS("opacity", "1");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(row.getByRole("button", {name: "Actions for training", exact: true})).toBeFocused();
   await page.getByLabel("Search metrics", {exact: true}).focus();
+  await page.mouse.move(1200, 20);
   await expect(actions).toHaveCSS("opacity", "0");
-  await row.getByRole("button", {name: "Details for training", exact: true}).focus();
+  await row.getByRole("button", {name: "Settings for experiment training", exact: true}).focus();
   await expect(actions).toHaveCSS("opacity", "1");
   const chart = page.locator('.chart-card[data-metric="loss"]');
   const chartActions = chart.locator(".chart-actions");
@@ -180,7 +304,7 @@ test("run and chart actions appear on hover or keyboard focus and remain availab
     await mobile.getByRole("button", {name: "Settings for loss", exact: true}).click();
     await expect(mobile.getByRole("dialog", {name: "Edit chart", exact: true})).toBeVisible();
     await mobile.getByRole("button", {name: "Cancel", exact: true}).click();
-    await mobile.getByRole("button", {name: "Details for training", exact: true}).click();
+    await inspectRun(mobile, "training");
     await expect(mobile.getByRole("dialog")).toBeVisible();
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   } finally {
@@ -200,8 +324,7 @@ test("compact search focus and dropdown menus match the panel surfaces", async (
     expect(await input.boundingBox()).toEqual(before);
   }
   const surface = await panel.evaluate(element => getComputedStyle(element).backgroundColor);
-  const triggers = [panel.getByRole("combobox").first(),
-    section.getByRole("combobox", {name: "Columns for train", exact: true}),
+  const triggers = [section.getByRole("combobox", {name: "Columns for train", exact: true}),
     section.getByRole("combobox", {name: "Rows for train", exact: true})];
   await section.getByRole("button", {name: "Settings for train/m00", exact: true}).click();
   for (const name of ["Source mode", "Y scale", "Data points"]) {
@@ -225,12 +348,31 @@ test("compact search focus and dropdown menus match the panel surfaces", async (
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
   }
+  await section.getByRole("button", {name: "Settings for train/m00", exact: true}).click();
+  await page.getByRole("combobox", {name: "Figure source", exact: true}).click();
+  await expect(page.getByRole("listbox")).toHaveCSS("background-color", surface);
+  await expect(page.getByRole("listbox")).toHaveCSS("border-top-width", "1px");
+  await expect(page.getByRole("listbox")).toHaveCSS("outline-style", "none");
 });
 
 test("compact layout keeps run actions and filters usable on mobile", async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await page.goto(address);
   await expect(page.getByRole("button", {name: "Live", exact: true})).toHaveAttribute("aria-pressed", "false");
+  const panel = page.getByRole("complementary", {name: "Runs panel", exact: true});
+  await expect(panel.locator(".runs-panel-name")).not.toBeVisible();
+  const header = (await panel.locator("header").boundingBox())!;
+  for (const name of ["Live", "Refresh", "Sign out", "Run and metric controls", /Switch to .* theme/]) {
+    const control = panel.getByRole("button", {name, exact: true});
+    await expect(control).toBeVisible();
+    const box = (await control.boundingBox())!;
+    expect(box.y + box.height / 2).toBeCloseTo(header.y + header.height / 2, 0);
+  }
+  const metricSearch = page.getByRole("textbox", {name: "Search metrics", exact: true});
+  await expect(metricSearch).toBeVisible();
+  const searchBox = (await metricSearch.boundingBox())!;
+  const workspaceBox = (await page.getByRole("button", {name: "Workspace", exact: true}).boundingBox())!;
+  expect(searchBox.x + searchBox.width).toBeLessThanOrEqual(workspaceBox.x);
   await expect(page.locator("aside").getByRole("button", {name: "Add run directory"})).toBeVisible();
   await expect(page.getByRole("heading", {name: "No run selected"})).toBeVisible();
   const toolbarStyle = await page.getByTestId("curve-toolbar-sticky").evaluate(element => {
@@ -242,6 +384,15 @@ test("compact layout keeps run actions and filters usable on mobile", async ({pa
   expect(parseFloat(toolbarStyle.radius)).toBeLessThanOrEqual(12);
   await addRun(page, join(directory, "demo", "training"));
   await expect(page.locator(".uplot canvas").first()).toBeVisible();
+  await metricSearch.fill("missing-metric");
+  await expect(page.locator("[data-metric-slot]")).toHaveCount(0);
+  await metricSearch.fill("loss");
+  await expect(page.locator('[data-metric="loss"] canvas')).toBeVisible();
+  await page.getByRole("button", {name: "Clear metric search", exact: true}).click();
+  await expect(metricSearch).toHaveValue("");
+  await page.getByRole("button", {name: "Live", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Live", exact: true})).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", {name: "Live", exact: true}).click();
   expect((await page.locator(".uplot").first().boundingBox())!.height).toBe(220);
   const sectionHeading = page.getByRole("region", {name: "Other metrics"}).getByRole("button", {name: "Other", exact: true});
   expect(await sectionHeading.evaluate(element => parseFloat(getComputedStyle(element).paddingRight))).toBeGreaterThanOrEqual(12);
@@ -249,7 +400,7 @@ test("compact layout keeps run actions and filters usable on mobile", async ({pa
   await expect(page.getByLabel("To step (exclusive)", {exact: true})).toHaveCount(0);
   await expect(page.getByRole("button", {name: "Apply", exact: true})).toHaveCount(0);
   await page.getByRole("button", {name: "Run and metric controls", exact: true}).click();
-  await page.getByRole("button", {name: "Details for training", exact: true}).click();
+  await inspectRun(page, "training");
   await page.getByRole("tab", {name: "Records", exact: true}).click();
   await expect(page.locator("#table tbody tr")).toHaveCount(3);
   await expect(page.locator("#table")).toContainText("0.25");
@@ -265,13 +416,11 @@ test("compares independent sources, switches metrics, and focuses a curve", asyn
   await expect(loss.getByLabel("loss legend")).toContainText("training");
   await expect(loss.getByLabel("loss legend")).toContainText("other-run");
   const controlsStarted = Date.now();
-  await page.getByRole("tab", {name: "Relative time", exact: true}).click();
-  await page.getByRole("combobox", {name: "Source for other-run"}).click();
-  await page.getByRole("option", {name: "trainer · rank 0", exact: true}).click();
+  await setFigureAxis(page, "loss", "Relative time");
+  await setFigureSource(page, "loss", "trainer");
   await hoverCurve(page, "loss", 0);
   await expect(loss.getByLabel("loss values")).toContainText("0.2");
-  await page.getByRole("combobox", {name: "Source for other-run"}).click();
-  await page.getByRole("option", {name: "eval · rank 0", exact: true}).click();
+  await setFigureSource(page, "loss", "eval");
   await hoverCurve(page, "loss", 0);
   await expect(loss.getByLabel("loss values")).toContainText("0.1");
   await page.getByRole("button", {name: "Expand loss", exact: true}).click();
@@ -281,7 +430,7 @@ test("compares independent sources, switches metrics, and focuses a curve", asyn
   await page.getByRole("combobox", {name: "Columns for Other", exact: true}).click();
   await page.getByRole("option", {name: "1 column", exact: true}).click();
   await expect(page.getByRole("combobox", {name: "Columns for Other", exact: true})).toHaveText("1 column");
-  await page.getByRole("tab", {name: "Wall time", exact: true}).click();
+  await setFigureAxis(page, "loss", "Wall time");
   await expect(loss.locator("canvas").first()).toBeVisible();
   await page.getByLabel("Search metrics").fill("accuracy");
   await expect(page.locator('[data-metric-slot="loss"]')).toHaveCount(0);
@@ -347,7 +496,7 @@ test("pages each namespace by two rows, filters instantly, and reuses completed 
   await expect(page.getByLabel("Search metrics")).toBeFocused();
   await page.getByLabel("Search metrics").fill("TRAIN m28");
   await expect(page.locator("[data-metric-slot]")).toHaveCount(1);
-  await expect(page.locator('[data-metric="train/m28"]')).toContainText("skipped");
+  await expect(page.locator('[data-metric="train/m28"]')).toContainText("1 non-finite value");
   await hoverCurve(page, "train/m28");
   await expect(page.getByLabel("train/m28 values")).toContainText("0");
   expect(metadataRequests).toBe(before);
@@ -355,7 +504,7 @@ test("pages each namespace by two rows, filters instantly, and reuses completed 
   await expect(page.locator("[data-metric-slot]")).toHaveCount(17);
   const loaded = requests.filter(batch => batch.includes("train/m28")).length;
   await page.getByLabel("Search metrics").fill("train/m28");
-  await expect(page.locator('[data-metric="train/m28"]')).toContainText("skipped");
+  await expect(page.locator('[data-metric="train/m28"]')).toContainText("1 non-finite value");
   expect(requests.filter(batch => batch.includes("train/m28")).length).toBe(loaded);
   const row = page.locator(".run").first();
   expect((await row.boundingBox())!.height).toBeLessThan(42);
@@ -374,7 +523,7 @@ test("sizes pages by independent section columns and rows, including after reloa
   await mkdir(root);
   const metrics = [...Array.from({length: 25}, (_, index) => `train/m${String(index).padStart(2, "0")}`),
     ...Array.from({length: 10}, (_, index) => `eval/m${String(index).padStart(2, "0")}`)];
-  await writeFile(join(root, "metrics.jsonl"), JSON.stringify({_step: 0, ...Object.fromEntries(metrics.map(metric => [metric, 1]))}) + "\n");
+  await writeFile(join(root, "metrics.train-r0.jsonl"), JSON.stringify({_step: 0, ...Object.fromEntries(metrics.map(metric => [metric, 1]))}) + "\n");
   await page.goto(address);
   await addRun(page, root);
   const train = page.getByRole("region", {name: "train metrics", exact: true});
@@ -414,16 +563,37 @@ test("sizes pages by independent section columns and rows, including after reloa
   await expect(train.getByRole("combobox", {name: "Rows for train", exact: true})).toHaveText("3 rows");
   await expect(train.locator("[data-metric-slot]")).toHaveCount(12);
   await expect(evaluation.getByRole("combobox", {name: "Rows for eval", exact: true})).toHaveText("2 rows");
-  await page.setViewportSize({width: 390, height: 844});
-  await expect(train.locator("[data-metric-slot]")).toHaveCount(3);
-  await expect(evaluation.locator("[data-metric-slot]")).toHaveCount(2);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  for (const width of [680, 768, 1024, 1180]) {
+    await page.setViewportSize({width, height: 1180});
+    await expect(train.locator("[data-metric-slot]")).toHaveCount(12);
+    await expect(evaluation.locator("[data-metric-slot]")).toHaveCount(4);
+    await expect.poll(() => train.locator("[data-metric-slot]").evaluateAll(slots =>
+      slots.filter(slot => Math.abs(slot.getBoundingClientRect().top - slots[0].getBoundingClientRect().top) < 1).length)).toBe(4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await train.getByRole("combobox", {name: "Columns for train", exact: true}).click();
+  await page.getByRole("option", {name: "2 columns", exact: true}).click();
+  await page.reload();
+  await expect(train.getByRole("combobox", {name: "Columns for train", exact: true})).toHaveText("2 columns");
+  await expect(train.locator("[data-metric-slot]")).toHaveCount(6);
+  await expect.poll(() => train.locator("[data-metric-slot]").evaluateAll(slots =>
+    slots.filter(slot => Math.abs(slot.getBoundingClientRect().top - slots[0].getBoundingClientRect().top) < 1).length)).toBe(2);
+  for (const width of [679, 390]) {
+    await page.setViewportSize({width, height: 844});
+    await expect(train.locator("[data-metric-slot]")).toHaveCount(3);
+    await expect(evaluation.locator("[data-metric-slot]")).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({width: 820, height: 1180});
+  await expect(train.locator("[data-metric-slot]")).toHaveCount(6);
+  await expect.poll(() => train.locator("[data-metric-slot]").evaluateAll(slots =>
+    slots.filter(slot => Math.abs(slot.getBoundingClientRect().top - slots[0].getBoundingClientRect().top) < 1).length)).toBe(2);
 });
 
 test("pins persistent copies at the top while keeping charts in their original sections", async ({page}) => {
   const root = join(directory, "pinned-charts");
   await mkdir(root);
-  await writeFile(join(root, "metrics.jsonl"),
+  await writeFile(join(root, "metrics.train-r0.jsonl"),
     '{"_step":0,"train/loss":1,"train/reward":2,"eval/accuracy":0.9,"eval/loss":0.5}\n');
   await page.goto(address);
   await addRun(page, root);
@@ -469,7 +639,7 @@ test("pins persistent copies at the top while keeping charts in their original s
   await expect(pinned).toHaveCount(0);
 });
 
-test("pinning remains usable with an explicit warning when browser storage is unavailable", async ({page}) => {
+test("pins and shared layout persist without browser storage", async ({page}) => {
   await page.addInitScript(() => {
     const original = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
@@ -480,8 +650,91 @@ test("pinning remains usable with an explicit warning when browser storage is un
   await page.goto(address);
   await addRun(page, join(directory, "demo", "training"));
   await page.getByRole("button", {name: "Pin loss", exact: true}).click();
-  await expect(page.getByRole("region", {name: "Pinned metrics", exact: true}).locator('[data-metric="loss"]')).toBeVisible();
-  await expect(page.getByRole("status").filter({hasText: "Unable to save chart pins and layout"})).toBeVisible();
+  const pinned = page.getByRole("region", {name: "Pinned metrics", exact: true});
+  await expect(pinned.locator('[data-metric="loss"]')).toBeVisible();
+  await expect(page.getByRole("button", {name: "Unpin loss", exact: true}).first()).toBeEnabled();
+  await page.reload();
+  await expect(pinned.locator('[data-metric="loss"]')).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText: "Unable to save chart layout"})).toHaveCount(0);
+  await pinned.getByRole("combobox", {name: "Columns for Pinned", exact: true}).click();
+  await page.getByRole("option", {name: "1 column", exact: true}).click();
+  await expect(page.getByRole("status").filter({hasText: "Unable to save chart layout"})).toHaveCount(0);
+  await page.reload();
+  await expect(pinned.getByRole("combobox", {name: "Columns for Pinned", exact: true})).toHaveText("1 column");
+});
+
+test("synchronizes pinning, order and unpinning between independent browsers", async ({page, browser}) => {
+  const train = await reorderRun(page, "shared-pins", 3);
+  await train.getByRole("button", {name: "Pin train/m00", exact: true}).click();
+  const otherContext = await browser.newContext();
+  try {
+    expect((await otherContext.request.post(`${address}/api/login`, {data: {key}})).status()).toBe(204);
+    const other = await otherContext.newPage();
+    await other.goto(address);
+    expect(await other.evaluate(() => localStorage.getItem("et-chart-layout-v1"))).toBeNull();
+    const pinned = page.getByRole("region", {name: "Pinned metrics", exact: true});
+    const otherPinned = other.getByRole("region", {name: "Pinned metrics", exact: true});
+    await expect.poll(() => chartOrder(otherPinned)).toEqual(["train/m00"]);
+    await other.getByRole("button", {name: "Pin train/m01", exact: true}).click();
+    await page.bringToFront();
+    await expect.poll(() => chartOrder(pinned)).toEqual(["train/m00", "train/m01"]);
+    await pinned.getByRole("button", {name: "Move train/m00", exact: true}).press("ArrowRight");
+    await other.bringToFront();
+    await expect.poll(() => chartOrder(otherPinned)).toEqual(["train/m01", "train/m00"]);
+    await otherPinned.getByRole("button", {name: "Unpin train/m00", exact: true}).click();
+    await page.bringToFront();
+    await expect.poll(() => chartOrder(pinned)).toEqual(["train/m01"]);
+    await pinned.getByRole("button", {name: "Unpin train/m01", exact: true}).click();
+    await other.bringToFront();
+    await expect(otherPinned).toHaveCount(0);
+    await page.reload();
+    await expect(train.locator('[data-metric="train/m00"]')).toBeVisible();
+    await expect(pinned).toHaveCount(0);
+  } finally {await otherContext.close();}
+});
+
+test("retries legacy pin migration without restoring explicitly cleared pins", async ({page}) => {
+  let legacy = true;
+  let failMigration = true;
+  await page.route("**/api/workspace", async route => {
+    if (route.request().method() === "PUT" && failMigration)
+      return route.fulfill({status: 500, json: {error: "Pin migration failed"}});
+    if (route.request().method() !== "GET" || !legacy) return route.continue();
+    const response = await route.fetch();
+    legacy = false;
+    await route.fulfill({response, json: {...await response.json(), pinned: undefined}});
+  });
+  await page.addInitScript(() => localStorage.setItem("et-chart-layout-v1",
+    JSON.stringify({version: 1, pinned: ["loss"]})));
+  await page.goto(address);
+  await expect(page.getByRole("alert").filter({hasText: "Pin migration failed"})).toBeVisible();
+  expect((await (await page.request.get(`${address}/api/workspace`)).json()).pinned).toEqual([]);
+  failMigration = false;
+  await page.getByRole("button", {name: "Retry workspace sync", exact: true}).click();
+  await expect.poll(async () => (await (await page.request.get(`${address}/api/workspace`)).json()).pinned).toEqual(["loss"]);
+  await addRun(page, join(directory, "demo", "training"));
+  const pinned = page.getByRole("region", {name: "Pinned metrics", exact: true});
+  await expect(pinned.locator('[data-metric="loss"]')).toBeVisible();
+  await pinned.getByRole("button", {name: "Unpin loss", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Pin loss", exact: true})).toBeEnabled();
+  await page.reload();
+  await expect(page.getByRole("button", {name: "Pin loss", exact: true})).toBeVisible();
+  await expect(pinned).toHaveCount(0);
+  expect((await (await page.request.get(`${address}/api/workspace`)).json()).pinned).toEqual([]);
+});
+
+test("rolls back failed shared pin saves and allows retry", async ({page}) => {
+  await page.goto(address);
+  await addRun(page, join(directory, "demo", "training"));
+  await page.route("**/api/workspace", route => route.request().method() === "PUT"
+    ? route.fulfill({status: 500, json: {error: "Pin save failed"}}) : route.continue());
+  await page.getByRole("button", {name: "Pin loss", exact: true}).click();
+  await expect(page.getByRole("alert").filter({hasText: "Pin save failed"})).toBeVisible();
+  await expect(page.getByRole("region", {name: "Pinned metrics", exact: true})).toHaveCount(0);
+  await page.unroute("**/api/workspace");
+  await page.getByRole("button", {name: "Pin loss", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Unpin loss", exact: true}).first()).toBeEnabled();
+  expect((await (await page.request.get(`${address}/api/workspace`)).json()).pinned).toEqual(["loss"]);
 });
 
 test("reorders titles with mouse and keyboard, preserving independent pinned order and shared settings", async ({page}) => {
@@ -496,7 +749,9 @@ test("reorders titles with mouse and keyboard, preserving independent pinned ord
   expect((await chartOrder(train)).slice(0, 4)).toEqual(["train/m02", "train/m01", "train/m00", "train/m03"]);
   for (const metric of ["train/m02", "train/m01"]) await train.getByRole("button", {name: `Pin ${metric}`, exact: true}).click();
   const pinned = page.getByRole("region", {name: "Pinned metrics", exact: true});
+  await expect(pinned.getByRole("button", {name: "Move train/m02", exact: true})).toBeEnabled();
   await pinned.getByRole("button", {name: "Move train/m02", exact: true}).press("ArrowRight");
+  await expect(pinned.getByRole("button", {name: "Move train/m02", exact: true})).toBeFocused();
   expect(await chartOrder(pinned)).toEqual(["train/m01", "train/m02"]);
   expect((await chartOrder(train)).slice(0, 3)).toEqual(["train/m02", "train/m01", "train/m00"]);
   await pinned.getByRole("button", {name: "Settings for train/m02", exact: true}).click();

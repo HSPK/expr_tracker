@@ -18,6 +18,7 @@ export interface Run {
 }
 
 export interface RunDetails {
+  version?: string | null;
   run: Run;
   config: Record<string, unknown>;
   summary: Record<string, unknown>;
@@ -39,6 +40,18 @@ export interface Records {
   warnings: string[];
 }
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+class InvalidApiResponseError extends Error {
+  constructor(path: string, readonly status: number, html: boolean) {
+    super(`${path}: ${html ? "HTML returned instead of JSON" : "Invalid JSON response"} (HTTP ${status}).`);
+  }
+}
+
 export function apiUrl(path: string, params: Record<string, string | number | undefined> = {}): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -48,25 +61,56 @@ export function apiUrl(path: string, params: Record<string, string | number | un
 }
 
 export async function get<T>(path: string, params: Record<string, string | number | undefined> = {}, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(apiUrl(path, params), {signal, cache: "no-store"});
-  return readResponse<T>(response);
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(apiUrl(path, params), {signal, cache: "no-store", headers: {Accept: "application/json"}});
+    try {
+      return await readResponse<T>(response, path);
+    } catch (error) {
+      if (!(error instanceof InvalidApiResponseError) || attempt >= 1 || signal?.aborted ||
+          ![200, 304, 502, 503, 504].includes(error.status)) throw error;
+    }
+  }
 }
 
 export async function put<T>(path: string, value: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
-    method: "PUT", headers: {"Content-Type": "application/json"},
+    method: "PUT", headers: {"Content-Type": "application/json", Accept: "application/json"},
     body: JSON.stringify(value), signal, cache: "no-store",
   });
-  return readResponse<T>(response);
+  return readResponse<T>(response, path);
 }
 
-async function readResponse<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("et-auth-expired"));
-    const body: {error?: string} = await response.json();
-    throw new Error(body.error || `Request failed (${response.status})`);
+async function readResponse<T>(response: Response, path: string): Promise<T> {
+  if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("et-auth-expired"));
+  const text = await response.text();
+  let body: T;
+  try {
+    body = JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    if (response.status === 401) throw new ApiError(401, "Sign in with your access key");
+    throw new InvalidApiResponseError(path, response.status, /^\s*</.test(text));
   }
-  return response.json() as Promise<T>;
+  if (!response.ok) {
+    const message = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : "";
+    throw new ApiError(response.status, message || `Request failed (${response.status})`);
+  }
+  return body;
+}
+
+export async function getRunMetadata(run: Run & {source: string}, signal?: AbortSignal): Promise<RunDetails | null> {
+  const sources = run.files.some(file => file.name === run.source) ? [run.source, undefined] : [undefined];
+  const params = {root: run.root, run: run.id, metadata_only: "true"};
+  for (const file of sources) {
+    try {
+      const value = await get<RunDetails>("/api/run", {...params, file}, signal);
+      return file === undefined && value.run.files.some(file => file.name === run.source)
+        ? await get<RunDetails>("/api/run", {...params, file: run.source}, signal) : value;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    }
+  }
+  return null;
 }
 
 export function display(value: unknown): string {

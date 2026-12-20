@@ -1,6 +1,6 @@
 export interface ChartLayout {
   columns: number;
-  pinned: string[];
+  pinned: string[]; // Legacy browser pins, used only to initialize shared pins.
   sectionRows: Record<string, number>;
   sectionColumns: Record<string, number>;
   sectionOrder: Record<string, string[]>;

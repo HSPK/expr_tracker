@@ -1,7 +1,7 @@
 import {test, expect, type Locator} from "@playwright/test";
 import {mkdir, readFile, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {setupViewer, addRun, hoverCurve, hoverChart} from "./viewer-fixtures";
+import {setupViewer, addRun, hoverCurve, hoverChart, inspectRun, setFigureAxis} from "./viewer-fixtures";
 
 let directory: string;
 let address: string;
@@ -12,7 +12,7 @@ test("adds and compares more than six runs with distinct colors and restores the
   for (let i = 0; i < 7; i++) {
     const root = join(directory, `unlimited-${i}`);
     await mkdir(root);
-    await writeFile(join(root, "metrics.jsonl"), '{"_step":0,"loss":1}\n');
+    await writeFile(join(root, "metrics.train-r0.jsonl"), '{"_step":0,"loss":1}\n');
     await addRun(page, root);
   }
   await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "1,1,1,1,1,1,1");
@@ -31,8 +31,8 @@ test("paints single-sample experiments without hovering in Auto and Show, includ
   const comparison = join(directory, "single-sample-comparison");
   await mkdir(single);
   await mkdir(comparison);
-  await writeFile(join(single, "metrics.jsonl"), '{"_step":7,"_time":1700000007,"loss":3}\n');
-  await writeFile(join(comparison, "metrics.jsonl"), [0, 5, 10].map((step, index) =>
+  await writeFile(join(single, "metrics.train-r0.jsonl"), '{"_step":7,"_time":1700000007,"loss":3}\n');
+  await writeFile(join(comparison, "metrics.train-r0.jsonl"), [0, 5, 10].map((step, index) =>
     JSON.stringify({_step: step, _time: 1700000000 + step, loss: [1, 2, 4][index]})).join("\n") + "\n");
   await page.goto(address);
   await addRun(page, single);
@@ -53,7 +53,7 @@ test("paints single-sample experiments without hovering in Auto and Show, includ
   await expect.poll(async () => (await paintedPixels())[0]).toBeGreaterThan(0);
   await expect(chart.getByRole("tooltip")).toBeHidden();
   for (const axis of ["Wall time", "Relative time", "Step"]) {
-    await page.getByRole("tab", {name: axis, exact: true}).click();
+    await setFigureAxis(page, "loss", axis);
     await expect(chart).toHaveAttribute("data-series-points", "1");
     await expect.poll(async () => (await paintedPixels())[0]).toBeGreaterThan(0);
   }
@@ -83,7 +83,7 @@ test("hover shows and enlarges each run's nearest actual sample without interpol
   ] as const) {
     const root = join(directory, name);
     await mkdir(root);
-    await writeFile(join(root, "metrics.jsonl"), samples.map(([step, loss]) => JSON.stringify({_step: step, loss})).join("\n") + "\n");
+    await writeFile(join(root, "metrics.train-r0.jsonl"), samples.map(([step, loss]) => JSON.stringify({_step: step, loss})).join("\n") + "\n");
   }
   await page.goto(address);
   await addRun(page, join(directory, "hover-left-first"));
@@ -118,7 +118,7 @@ test("hover omits empty and invalid experiments, preserves zero and clears on sc
   for (const [name, values] of [["valid-hover", [0, 2]], ["empty-hover", [null, null]]] as const) {
     const root = join(directory, name);
     await mkdir(root);
-    await writeFile(join(root, "metrics.jsonl"), values.map((loss, step) => JSON.stringify({_step: step, loss})).join("\n") + "\n");
+    await writeFile(join(root, "metrics.train-r0.jsonl"), values.map((loss, step) => JSON.stringify({_step: step, loss})).join("\n") + "\n");
   }
   await page.goto(address);
   await addRun(page, join(directory, "valid-hover"));
@@ -166,7 +166,7 @@ test("combines the same metric across wildcard sources independently per run", a
   await page.getByRole("option", {name: "Sum", exact: true}).click();
   await dialog.getByLabel("Source pattern", {exact: true}).fill("missing-*");
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
-  await expect(dialog.getByRole("alert")).toContainText("No selected sources match");
+  await expect(dialog.getByRole("alert")).toContainText("No matching sources.");
   await dialog.getByLabel("Source pattern", {exact: true}).fill("rollout-*");
   await expect(dialog.getByRole("checkbox", {checked: true})).toHaveCount(8);
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
@@ -196,7 +196,9 @@ test("combines the same metric across wildcard sources independently per run", a
   expect(reductions.length).toBeGreaterThan(0);
   expect(reductions.every(url => JSON.parse(url.searchParams.get("files")!).length === 8 &&
     !url.searchParams.has("file") && JSON.parse(url.searchParams.get("metrics")!).includes("loss"))).toBe(true);
-  await expect(page.getByRole("combobox", {name: "Source for aggregation-operations-1", exact: true})).toHaveAttribute("title", "metrics.trainer-r0.jsonl");
+  await page.getByRole("button", {name: "Settings for experiment aggregation-operations-1", exact: true}).click();
+  await expect(page.getByRole("combobox", {name: /Source for/})).toHaveCount(0);
+  await page.getByRole("button", {name: "Cancel", exact: true}).click();
   expect(errors).toEqual([]);
 });
 
@@ -221,6 +223,7 @@ test("overlays source colors and run styles, and exports and restores the chart"
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3,2,3,3,3,3,3,3,3,2,3,3,3,3,3,3");
   const legend = chart.getByLabel("loss legend", {exact: true});
+  await expect(legend.locator("[title]")).toHaveCount(0);
   await expect(legend).toContainText("aggregation-overlay-1");
   await expect(legend).toContainText("aggregation-overlay-2");
   await expect(legend).toContainText("rollout-7");
@@ -231,8 +234,18 @@ test("overlays source colors and run styles, and exports and restores the chart"
   const tooltip = await hoverChart(chart, 0.95);
   await expect(tooltip.locator(".font-mono")).toHaveText(["2", "4", "3", "6", "4", "8", "5", "10",
     "6", "12", "7", "14", "8", "16", "9", "18"]);
+  await legend.hover();
+  await expect(tooltip).toBeHidden();
   expect(new Set(queries.filter(url => !url.searchParams.has("files")).map(url => url.searchParams.get("file"))).size).toBe(9);
   await expect(page.locator('[data-metric="decoy"]')).toHaveAttribute("data-aggregation", "single");
+  await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
+  await dialog.getByLabel("EMA weight", {exact: true}).fill("0.5");
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await hoverChart(chart, 0.95);
+  await expect(tooltip.locator('[data-tooltip-value="smoothed"]').first()).toHaveText("1.25");
+  await expect(tooltip.locator('[data-tooltip-value="raw"]')).toHaveText(["2", "4", "3", "6", "4", "8", "5", "10",
+    "6", "12", "7", "14", "8", "16", "9", "18"]);
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
   dialog = page.getByRole("dialog", {name: "Edit chart"});
   const downloadEvent = page.waitForEvent("download");
@@ -257,7 +270,7 @@ test("saves manual source selection, preserves zero and missing rows, and shares
   await expect(chart).toHaveAttribute("data-series-points", "3,3");
   await expect((await hoverChart(chart, 2 / 3)).locator(".font-mono")).toHaveText(["0", "0"]);
   await expect((await hoverChart(chart, 0.95)).locator(".font-mono")).toHaveText(["5", "10"]);
-  await page.getByRole("tab", {name: "Relative time", exact: true}).click();
+  await setFigureAxis(page, "loss", "Relative time");
   await expect(chart).toHaveAttribute("data-series-points", "3,3");
   await expect((await hoverChart(chart, 2 / 3)).locator(".font-mono")).toHaveText(["0", "0"]);
   await chart.getByRole("button", {name: "Pin loss", exact: true}).click();
@@ -307,14 +320,15 @@ test("ignores timestamp-only and unrelated-metric sources instead of diluting th
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3");
   await expect((await hoverChart(chart, 0.95)).locator(".font-mono")).toHaveText("6");
-  await expect(chart.locator("..").getByRole("status")).toContainText("2 selected sources have no recorded values");
+  await expect(chart.locator("..").getByRole("status")
+    .filter({hasText: "selected sources have no recorded values"})).toHaveCount(0);
   await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
   await dialog.getByRole("combobox", {name: "Source mode", exact: true}).click();
   await page.getByRole("option", {name: "Overlay", exact: true}).click();
   await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(chart).toHaveAttribute("data-series-points", "3,0,0");
   await expect((await hoverChart(chart, 0.95)).locator(".font-mono")).toHaveText(["6", "—", "—"]);
-  await expect(chart.locator("..").getByRole("status")).toContainText("2 run/source series have no finite values");
+  await expect(chart.locator("..").getByRole("status")).toContainText("2 empty series");
 });
 
 test("loads 128 sources independently of metric page size and rejects a growing wildcard explicitly", async ({page}) => {
@@ -322,6 +336,7 @@ test("loads 128 sources independently of metric page size and rejects a growing 
   await mkdir(root);
   for (let index = 0; index < 128; index++) await writeFile(join(root, `metrics.rollout-${String(index).padStart(3, "0")}.jsonl`),
     [0, 1, 2].map(step => JSON.stringify({_step: step, loss: index})).join("\n") + "\n");
+  await writeFile(join(root, "metrics.train-r0.jsonl"), '{"_step":0,"loss":0}\n');
   const querySizes: number[] = [];
   page.on("request", request => {
     const url = new URL(request.url());
@@ -345,11 +360,9 @@ test("loads 128 sources independently of metric page size and rejects a growing 
   await page.getByRole("button", {name: "Refresh", exact: true}).click();
   await expect(chart.locator("..").getByRole("alert")).toContainText("at most 128");
   expect(querySizes.every(size => size <= 128)).toBe(true);
-  await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem("et-chart-settings-v1")!);
-    saved.metrics.loss.aggregation.mode = "overlay";
-    localStorage.setItem("et-chart-settings-v1", JSON.stringify(saved));
-  });
+  const workspace = await (await page.request.get(`${address}/api/workspace`)).json();
+  workspace.figures.find((figure: {id: string}) => figure.id === "loss").settings.aggregation.mode = "overlay";
+  expect((await page.request.put(`${address}/api/workspace`, {data: workspace})).status()).toBe(200);
   await page.reload();
   await expect(chart.locator("..").getByRole("alert")).toContainText("at most 128");
   await expect(chart.locator("[data-legend-source]")).toHaveCount(0);
@@ -377,6 +390,7 @@ test("resizes chart settings without overflow and paginates long source choices"
   await mkdir(root);
   for (const source of sources) await writeFile(join(root, `metrics.${source}.jsonl`),
     JSON.stringify({_step: 0, "train/base": 1, [longMetric]: 2}) + "\n");
+  await writeFile(join(root, "metrics.train-r0.jsonl"), JSON.stringify({_step: 0, "train/base": 1, [longMetric]: 2}) + "\n");
   await page.setViewportSize({width: 1280, height: 720});
   await page.goto(address);
   await addRun(page, root);
@@ -451,7 +465,7 @@ test("keeps mobile settings reachable and removes dialog and sheet backdrop blur
   await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCSS("backdrop-filter", "none");
   await page.getByRole("dialog").getByRole("button", {name: "Cancel", exact: true}).click();
   await page.getByRole("button", {name: "Run and metric controls", exact: true}).click();
-  await page.getByRole("button", {name: "Details for settings-mobile-1", exact: true}).click();
+  await inspectRun(page, "settings-mobile-1");
   await expect(page.getByRole("dialog", {name: "settings-mobile-1", exact: true})).toBeVisible();
   await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCSS("backdrop-filter", "none");
 });
@@ -461,7 +475,7 @@ test("supports section column counts and per-run relative time alignment", async
   for (const [name, start] of [["elapsed-first", 1700000000], ["elapsed-second", 1800000000]] as const) {
     const root = join(directory, name);
     await mkdir(root);
-    await writeFile(join(root, "metrics.jsonl"), [0, 60, 120].map((elapsed, index) => JSON.stringify({
+    await writeFile(join(root, "metrics.train-r0.jsonl"), [0, 60, 120].map((elapsed, index) => JSON.stringify({
       _step: index, _time: start + elapsed, a: index, b: index, c: index, d: index,
     })).join("\n") + "\n");
   }
@@ -477,7 +491,7 @@ test("supports section column counts and per-run relative time alignment", async
   }));
   expect(new Set(boxes.map(box => Math.round(box.y))).size).toBe(1);
   expect(boxes[3].x).toBeGreaterThan(boxes[0].x + boxes[0].width * 2);
-  await page.getByRole("tab", {name: "Relative time", exact: true}).click();
+  await setFigureAxis(page, "a", "Relative time");
   await expect(page.locator('[data-metric="a"]')).toHaveAttribute("data-plot-points", "3");
   await expect(page.locator('[data-metric="a"]')).toHaveAttribute("data-series-points", "3,3");
   await hoverCurve(page, "a");
@@ -486,7 +500,7 @@ test("supports section column counts and per-run relative time alignment", async
   await expect(cards).toHaveCount(1);
   expect((await cards.first().boundingBox())!.width).toBeGreaterThan(boxes[0].width * 3);
   await page.getByRole("button", {name: "Collapse a", exact: true}).click();
-  await page.getByRole("tab", {name: "Wall time", exact: true}).click();
+  await setFigureAxis(page, "a", "Wall time");
   await expect(page.locator('[data-metric="a"]')).toHaveAttribute("data-plot-points", "6");
   await page.getByRole("combobox", {name: "Columns for Other", exact: true}).click();
   await page.getByRole("option", {name: "2 columns", exact: true}).click();
@@ -509,8 +523,9 @@ test("persists independent chart settings, transforms cached data, and exports P
   });
   const root = join(directory, "chart-settings-run");
   await mkdir(root);
-  await writeFile(join(root, "metrics.jsonl"), [1, 3, 5].map((loss, index) => JSON.stringify({
+  await writeFile(join(root, "metrics.train-r0.jsonl"), [1, 3, 5].map((loss, index) => JSON.stringify({
     _step: index, _time: index + 1, loss, reward: index / 5, log_metric: [-1, 0, 10][index],
+    log_hover: [4, 8, -2][index],
   })).join("\n") + "\n");
   let historyRequests = 0;
   const errors: string[] = [];
@@ -542,7 +557,8 @@ test("persists independent chart settings, transforms cached data, and exports P
   await expect(loss.locator("canvas")).toHaveAttribute("data-stroke-alphas", /(?:^|,)0\.2(?:,|$)/);
   await expect(loss.locator("canvas")).toHaveAttribute("data-stroke-alphas", /(?:^|,)1(?:,|$)/);
   await hoverCurve(page, "loss");
-  await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("3.5");
+  await expect(loss.getByRole("tooltip").locator('[data-tooltip-value="smoothed"]')).toHaveText("3.5");
+  await expect(loss.getByRole("tooltip").locator('[data-tooltip-value="raw"]')).toHaveText("5");
   await expect(loss.getByRole("tooltip")).toContainText("EMA 0.5");
   await expect(loss.locator(".uplot")).toHaveAttribute("data-y-min", "0");
   await expect(loss.locator(".uplot")).toHaveAttribute("data-y-max", "6");
@@ -561,7 +577,8 @@ test("persists independent chart settings, transforms cached data, and exports P
   await expect(page.getByRole("button", {name: "Live", exact: true})).toHaveAttribute("aria-pressed", "false");
   await expect(loss).toHaveAttribute("data-smoothing", "0.5");
   await hoverCurve(page, "loss");
-  await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("3.5");
+  await expect(loss.getByRole("tooltip").locator('[data-tooltip-value="smoothed"]')).toHaveText("3.5");
+  await expect(loss.getByRole("tooltip").locator('[data-tooltip-value="raw"]')).toHaveText("5");
   const requestsBeforeLog = historyRequests;
   await page.getByRole("button", {name: "Settings for log_metric", exact: true}).click();
   dialog = page.getByRole("dialog", {name: "Edit chart"});
@@ -579,6 +596,16 @@ test("persists independent chart settings, transforms cached data, and exports P
   await expect(logarithmic.getByRole("tooltip")).toContainText("10");
   expect(Number(await logarithmic.locator(".uplot").getAttribute("data-y-min"))).toBeGreaterThan(0);
   expect(historyRequests).toBe(requestsBeforeLog);
+  await page.getByRole("button", {name: "Settings for log_hover", exact: true}).click();
+  dialog = page.getByRole("dialog", {name: "Edit chart"});
+  await dialog.getByLabel("EMA weight", {exact: true}).fill("0.5");
+  await dialog.getByRole("combobox", {name: "Y scale", exact: true}).click();
+  await page.getByRole("option", {name: "Logarithmic", exact: true}).click();
+  await dialog.getByRole("button", {name: "Save changes", exact: true}).click();
+  await hoverCurve(page, "log_hover");
+  const logHover = page.locator('[data-metric="log_hover"]').getByRole("tooltip");
+  await expect(logHover.locator('[data-tooltip-value="smoothed"]')).toHaveText("2");
+  await expect(logHover.locator('[data-tooltip-value="raw"]')).toHaveText("-2");
   await page.getByRole("button", {name: "Settings for loss", exact: true}).click();
   dialog = page.getByRole("dialog", {name: "Edit chart"});
   await dialog.getByRole("button", {name: "Reset", exact: true}).click();
@@ -587,6 +614,7 @@ test("persists independent chart settings, transforms cached data, and exports P
   await hoverCurve(page, "loss");
   await expect(loss.locator("canvas")).not.toHaveAttribute("data-stroke-alphas", /(?:^|,)0\.2(?:,|$)/);
   await expect(loss.getByRole("tooltip").locator(".font-mono")).toHaveText("5");
+  await expect(loss.getByRole("tooltip").locator('[data-tooltip-value="raw"]')).toHaveCount(0);
   await expect.poll(async () => Number(await loss.locator(".uplot").getAttribute("data-y-max"))).toBeGreaterThan(5);
   expect((await loss.locator(".uplot").boundingBox())!.height).toBe(220);
   await page.getByRole("button", {name: "Settings for log_metric", exact: true}).click();

@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, type ReactElement, type ReactNode} from "react";
+import {Fragment, useEffect, useRef, useState, type ReactElement, type ReactNode} from "react";
 import {ContextMenu, DropdownMenu} from "radix-ui";
 import {ChevronRight} from "lucide-react";
 
@@ -9,6 +9,7 @@ export interface MenuAction {
   onSelect?: () => void;
   disabled?: boolean;
   danger?: boolean;
+  separatorBefore?: boolean;
   children?: MenuAction[];
 }
 
@@ -17,17 +18,20 @@ const itemClass = "flex cursor-default items-center gap-2 rounded-lg px-2.5 py-2
 
 function Items({actions, context}: {actions: MenuAction[]; context: boolean}) {
   const Menu = context ? ContextMenu : DropdownMenu;
-  return actions.map(action => action.children ? <Menu.Sub key={action.id ?? action.label}>
+  return actions.map(action => <Fragment key={action.id ?? action.label}>
+    {action.separatorBefore && <Menu.Separator className="my-1 h-px bg-border" />}
+    {action.children ? <Menu.Sub>
     <Menu.SubTrigger disabled={action.disabled} className={itemClass}>
       {action.icon}<span className="min-w-0 flex-1 truncate">{action.label}</span><ChevronRight />
     </Menu.SubTrigger>
     <Menu.Portal><Menu.SubContent className={contentClass} sideOffset={4} collisionPadding={8}>
       <Items actions={action.children} context={context} />
     </Menu.SubContent></Menu.Portal>
-  </Menu.Sub> : <Menu.Item key={action.id ?? action.label} disabled={action.disabled} onSelect={action.onSelect}
+  </Menu.Sub> : <Menu.Item disabled={action.disabled} onSelect={action.onSelect}
     className={`${itemClass} ${action.danger ? "text-destructive" : ""}`}>
     {action.icon}<span className="min-w-0 truncate">{action.label}</span>
-  </Menu.Item>);
+  </Menu.Item>}
+  </Fragment>);
 }
 
 export function ContextActions({actions, children}: {actions: MenuAction[]; children: ReactElement}) {

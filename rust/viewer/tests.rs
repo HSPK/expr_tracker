@@ -9,6 +9,7 @@ pub(super) fn viewer(root: &Path) -> Arc<Viewer> {
         cookie_name: "et_session_9110".into(),
         auth: auth_store::AuthStore::open(None, "test-key".into()).unwrap(),
         identities: Mutex::new(HashMap::new()),
+        discoveries: cache::Cache::default(),
         logs: cache::Cache::default(),
         azure: azure::Azure::default(),
         stopping: Arc::new(AtomicBool::new(false)),
@@ -31,6 +32,67 @@ fn discovery_only_inspects_the_selected_directory() {
     let runs = viewer.discover(directory.path()).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].directory, directory.path());
+}
+
+#[test]
+fn source_queries_reuse_catalog_but_refresh_values_and_discover_new_sources() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = "metrics.train-r0.jsonl";
+    let other = "metrics.rollout-0.jsonl";
+    let path = directory.path().join(source);
+    let data = b"{\"_step\":0,\"v\":1}\n";
+    std::fs::write(&path, data).unwrap();
+    std::fs::write(directory.path().join(other), data).unwrap();
+    let viewer = viewer(directory.path());
+    let root = directory.path();
+    let run = viewer.discover(root).unwrap().remove(0);
+    std::fs::remove_file(root.join(other)).unwrap();
+    std::fs::write(&path, b"{\"_step\":0,\"v\":2}\n{\"_step\":1,\"v\":3}\n").unwrap();
+    let cached = viewer
+        .source_run(root, &run.id, Some(source), None, None)
+        .unwrap();
+    assert_eq!(
+        cached.files.len(),
+        2,
+        "Known source queries must not rescan the directory"
+    );
+    let (path, _) = viewer.file(&cached, Some(source)).unwrap();
+    viewer
+        .with_log(&path, false, |log| {
+            assert_eq!(
+                log.db
+                    .query_row("SELECT count(*) FROM records", [], |row| row
+                        .get::<_, i64>(0))?,
+                2
+            );
+            Ok(())
+        })
+        .unwrap();
+    let fresh = viewer
+        .run(root, &run.id, Some(source), None, false)
+        .unwrap();
+    assert_eq!(
+        fresh.files.len(),
+        1,
+        "Metadata requests must refresh the source catalog"
+    );
+    std::fs::write(root.join(other), data).unwrap();
+    let added = viewer    .source_run(root, &run.id, Some(other), None, None).unwrap();
+    assert_eq!(added.files.len(), 2);
+    std::fs::remove_file(root.join(source)).unwrap();
+    let removed = viewer
+        .source_run(root, &run.id, Some(source), None, None)
+        .unwrap();
+    assert_eq!(
+        viewer.file(&removed, Some(source)).unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+    std::fs::write(root.join("metrics.jsonl"), data).unwrap();
+    let default = viewer.source_run(root, &run.id, None, None, None).unwrap();
+    assert_eq!(
+        viewer.file(&default, None).unwrap().0.file_name().unwrap(),
+        "metrics.jsonl"
+    );
 }
 
 #[test]
@@ -289,6 +351,7 @@ fn downsampling_is_bounded_and_preserves_spikes_and_nonfinite_gaps() {
     let mut log = CachedLog::new(Arc::new(AtomicBool::new(false))).unwrap();
     log.refresh(&path, false).unwrap();
     let query = HistoryQuery {
+        snapshot: None,
         root: None,
         run: String::new(),
         file: None,
@@ -418,7 +481,36 @@ async fn workspace_api_shares_updates_and_protects_writes() {
     let loaded: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(loaded["revision"], 1);
     assert_eq!(loaded["root"], "/shared/experiments");
-    let response = app.oneshot(request("PUT", " ".repeat(128 * 1024 + 1), auth, origin)).await.unwrap();
+    let mut expanded = loaded;
+    expanded["figures"] = json!((0..1024).map(|index| {
+        let metric = format!("train/metric-{index}");
+        json!({"id": metric, "metric": metric, "automatic": true, "settings": {
+            "smoothing": 0.0, "scale": "linear", "min": null, "max": null, "points": "auto", "height": 220
+        }})
+    }).collect::<Vec<_>>());
+    let mut large_body = expanded.to_string();
+    assert!(large_body.len() > 128 * 1024);
+    large_body.push_str(&" ".repeat(2 * 1024 * 1024 - large_body.len()));
+    let response = app
+        .clone()
+        .oneshot(request("PUT", large_body.clone(), auth, origin))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(request("GET", String::new(), auth, origin))
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let loaded: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(loaded["revision"], 2);
+    assert_eq!(loaded["figures"], expanded["figures"]);
+    large_body.push(' ');
+    let response = app
+        .oneshot(request("PUT", large_body, auth, origin))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 

@@ -26,6 +26,20 @@ describe("streamed curve data", () => {
     expect(reduced.key).not.toBe(request.key);
   });
 
+  it("reuses metadata snapshots and invalidates history on same-size ETag rewrites", () => {
+    const first = historyRequest(run, {...detail, version: "first-etag"}, ["loss"], "step", {from: "", to: ""}, 0);
+    const rewritten = historyRequest(run, {...detail, version: "rewritten-etag"}, ["loss"], "step", {from: "", to: ""}, 0);
+    expect(first.params.snapshot).toBe("first-etag");
+    expect(rewritten.key).not.toBe(first.key);
+  });
+
+  it("does not apply one source's snapshot to a multi-source reduction", () => {
+    const request = historyRequest(run, {...detail, version: "first-etag"}, ["loss"], "step", {from: "", to: ""}, 0,
+      {files: [run.source, "metrics.rollout-0.jsonl"], mode: "mean"});
+    expect(request.params.snapshot).toBeUndefined();
+    expect(request.params.files).toBe(JSON.stringify([run.source, "metrics.rollout-0.jsonl"]));
+  });
+
   it("delivers points before the response ends, across split UTF-8 and JSON boundaries", async () => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({start(value) {controller = value;}});

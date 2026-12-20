@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -85,7 +85,14 @@ struct Run {
     directory: PathBuf,
     #[serde(skip)]
     snapshot: Option<Arc<tempfile::TempDir>>,
+    #[serde(skip)]
+    version: Option<String>,
     root: PathBuf,
+}
+
+struct RunDiscovery {
+    checked: Instant,
+    runs: Vec<Run>,
 }
 
 struct Viewer {
@@ -94,6 +101,7 @@ struct Viewer {
     cookie_name: String,
     auth: auth_store::AuthStore,
     identities: Mutex<HashMap<PathBuf, identity::CachedIdentity>>,
+    discoveries: cache::Cache<PathBuf, RunDiscovery>,
     logs: cache::Cache<PathBuf, CachedLog>,
     azure: azure::Azure,
     stopping: Arc<AtomicBool>,
@@ -119,6 +127,35 @@ impl Viewer {
         if let Some(location) = azure::Location::from_path(directory)? {
             return self.azure.discover(self, &location);
         }
+        self.discover_local(directory, None)
+    }
+
+    fn discover_local(&self, directory: &Path, sources: Option<&[String]>) -> Result<Vec<Run>> {
+        let started = Instant::now();
+        self.discoveries
+            .with_slot(directory.to_path_buf(), |previous| {
+                if let Some(discovery) = previous.as_ref() {
+                    let known_sources = sources.is_some_and(|sources| {
+                        discovery.runs.first().is_some_and(|run| {
+                            sources
+                                .iter()
+                                .all(|source| run.files.iter().any(|file| file.name == *source))
+                        })
+                    });
+                    if discovery.checked >= started || known_sources {
+                        return Ok(discovery.runs.clone());
+                    }
+                }
+                let runs = self.scan_directory(directory)?;
+                *previous = Some(RunDiscovery {
+                    checked: Instant::now(),
+                    runs: runs.clone(),
+                });
+                Ok(runs)
+            })
+    }
+
+    fn scan_directory(&self, directory: &Path) -> Result<Vec<Run>> {
         let mut output = Vec::new();
         let mut files = Vec::new();
         let mut configs = Vec::new();
@@ -186,14 +223,54 @@ impl Viewer {
                 files,
                 directory: directory.to_path_buf(),
                 snapshot: None,
+                version: None,
                 root: directory.to_path_buf(),
             });
         }
         Ok(output)
     }
 
-    fn run(&self, root: &Path, id: &str) -> Result<Run> {
-        self.discover(root)?
+    fn run(
+        &self,
+        root: &Path,
+        id: &str,
+        file: Option<&str>,
+        files: Option<&str>,
+        full_config: bool,
+    ) -> Result<Run> {
+        let runs = if let Some(location) = azure::Location::from_path(root)? {
+            let sources = selected_sources(file, files)?;
+            self.azure
+                .discover_sources(self, &location, sources.as_deref(), full_config)?
+        } else {
+            self.discover(root)?
+        };
+        runs.into_iter()
+            .find(|run| run.id == id)
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Run not found".into()))
+    }
+
+    fn source_run(
+        &self,
+        root: &Path,
+        id: &str,
+        file: Option<&str>,
+        files: Option<&str>,
+        snapshot: Option<&str>,
+    ) -> Result<Run> {
+        if let Some(location) = azure::Location::from_path(root)? {
+            if let (Some(file), None, Some(version)) = (file, files, snapshot) {
+                if let Some(run) = self.azure.cached_source(&location, file, version)? {
+                    if run.id != id {
+                        return Err(Error(StatusCode::NOT_FOUND, "Run not found".into()));
+                    }
+                    return Ok(run);
+                }
+            }
+            return self.run(root, id, file, files, false);
+        }
+        let sources = selected_sources(file, files)?;
+        self.discover_local(root, sources.as_deref())?
             .into_iter()
             .find(|run| run.id == id)
             .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Run not found".into()))
@@ -214,7 +291,20 @@ impl Viewer {
                 "Log source not found in this run".into(),
             )
         })?;
-        let path = run.directory.join(&file.name).canonicalize()?;
+        let path = run
+            .directory
+            .join(&file.name)
+            .canonicalize()
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    Error(
+                        StatusCode::NOT_FOUND,
+                        "Log source not found in this run".into(),
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
         let boundary = if azure::Location::from_path(&run.root)?.is_some() {
             &run.directory
         } else {
@@ -278,6 +368,23 @@ struct HistoryQuery {
     from_step: Option<String>,
     to_step: Option<String>,
     root: Option<String>,
+    snapshot: Option<String>,
+}
+
+fn selected_sources(file: Option<&str>, files: Option<&str>) -> Result<Option<Vec<String>>> {
+    match files {
+        Some(files) => {
+            let names: Vec<String> = serde_json::from_str(files)?;
+            if names.is_empty() || names.len() > 128 {
+                return Err(invalid("Select between 1 and 128 metric sources per run"));
+            }
+            if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+                return Err(invalid("Duplicate aggregation sources"));
+            }
+            Ok(Some(names))
+        }
+        None => Ok(file.map(|file| vec![file.to_owned()])),
+    }
 }
 
 #[derive(Deserialize)]
@@ -338,16 +445,17 @@ async fn details(
 ) -> Result<Json<Value>> {
     blocking(move || {
         let root = viewer.resolve_root(selection.root.as_deref())?;
-        let run = viewer.run(&root, &selection.run)?;
+        let run = viewer.run(&root, &selection.run, selection.file.as_deref(), None, !selection.metadata_only)?;
+        let version = run.version.clone();
         let config = if selection.metadata_only { json!({}) } else { sidecars(&run, "config")? };
         let summary = if selection.metadata_only { json!({}) } else { sidecars(&run, "summary")? };
         if !run.files.iter().any(|file| file.kind == "metrics") && selection.file.is_none() {
-            return Ok(json!({"run": run, "config": config, "summary": summary, "metrics": [], "rows": 0, "warnings": []}));
+            return Ok(json!({"run": run, "version": version, "config": config, "summary": summary, "metrics": [], "rows": 0, "warnings": []}));
         }
         let (path, spans) = viewer.file(&run, selection.file.as_deref())?;
         viewer.with_log(&path, spans, |log| {
             let rows: u64 = log.db.query_row("SELECT count(*) FROM records", [], |row| row.get(0))?;
-            Ok(json!({"run": run, "config": config, "summary": summary, "metrics": log.metrics, "rows": rows, "warnings": log.warnings()}))
+            Ok(json!({"run": run, "version": version, "config": config, "summary": summary, "metrics": log.metrics, "rows": rows, "warnings": log.warnings()}))
         })
     }).await
 }
@@ -536,7 +644,13 @@ async fn history(
 ) -> Result<Json<Value>> {
     blocking(move || {
         let root = viewer.resolve_root(query.root.as_deref())?;
-        let run = viewer.run(&root, &query.run)?;
+        let run = viewer.source_run(
+            &root,
+            &query.run,
+            query.file.as_deref(),
+            query.files.as_deref(),
+            query.snapshot.as_deref(),
+        )?;
         if query.files.is_some() || query.aggregation.is_some() {
             let log = aggregate::sources(&viewer, &run, &query, || false)?;
             return chart(&log, &query);
@@ -569,7 +683,7 @@ async fn records(
             return Err(invalid("from_step must be less than to_step"));
         }
         let root = viewer.resolve_root(query.root.as_deref())?;
-        let run = viewer.run(&root, &query.run)?;
+        let run = viewer.source_run(&root, &query.run, query.file.as_deref(), None, None)?;
         let (path, spans) = viewer.file(&run, query.file.as_deref())?;
         viewer.with_log(&path, spans, |log| {
             let ranged = low.is_some() || high.is_some();
@@ -685,7 +799,12 @@ fn router(viewer: Arc<Viewer>, ui: PathBuf) -> Router {
             "/api/workspace",
             axum::routing::get(workspace::load)
                 .put(workspace::save)
-                .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/api/workspaces",
+            axum::routing::put(workspace::change)
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route("/api/directories", axum::routing::get(directories::browse))
         .route("/api/runs", axum::routing::get(runs))
@@ -736,6 +855,7 @@ fn serve(
         cookie_name: format!("et_session_{port}"),
         auth,
         identities: Mutex::new(HashMap::new()),
+        discoveries: cache::Cache::default(),
         logs: cache::Cache::default(),
         azure: azure::Azure::default(),
         stopping: Arc::new(AtomicBool::new(false)),

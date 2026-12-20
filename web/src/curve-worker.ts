@@ -2,6 +2,7 @@ import {apiUrl, type History} from "./api";
 import type {CurveSnapshot, HistoryRequest} from "./curve-data";
 import {curveErrorMessage, readCurveStream, retryCurveRead} from "./curve-stream";
 import {transformSeries, type CurveTransform} from "./chart-settings";
+import {mergeTrajectory} from "./group-trajectories";
 
 interface Source {
   request: HistoryRequest;
@@ -17,6 +18,7 @@ interface Subscription {
   requests: (HistoryRequest | null)[];
   metric: string;
   transform: CurveTransform;
+  lanes?: number[][];
 }
 const sources = new Map<string, Source>();
 const subscriptions = new Map<number, Subscription>();
@@ -46,14 +48,20 @@ function schedule(ids: Iterable<number>) {
       let min: number | null = null;
       let max: number | null = null;
       const rawSeries: [Float64Array, Float64Array][] = [];
-      const series: [Float64Array, Float64Array][] = histories.map(history => {
-        const values = history.series.find(series => series.metric === subscription.metric)?.values ?? [];
-        const transformed = transformSeries(history.x, values, subscription.transform);
+      const originalSeries: [Float64Array, Float64Array][] = [];
+      const lanes = subscription.lanes ?? histories.map((_, index) => [index]);
+      const series: [Float64Array, Float64Array][] = lanes.map(lane => {
+        const history = histories[lane[0]] ?? empty;
+        const {x, values} = lane.length > 1 ? mergeTrajectory(lane.map(index => histories[index] ?? empty), subscription.metric)
+          : {x: history.x, values: history.series.find(series => series.metric === subscription.metric)?.values ?? []};
+        const transformed = transformSeries(x, values, subscription.transform);
         excluded += transformed.excluded;
         const bounds = [transformed.yBounds];
         if (subscription.transform.smoothing > 0) {
-          const raw = transformSeries(history.x, values, {...subscription.transform, smoothing: 0});
+          const raw = transformSeries(x, values, {...subscription.transform, smoothing: 0});
           rawSeries.push(raw.series);
+          originalSeries.push(subscription.transform.log
+            ? transformSeries(x, values, {smoothing: 0, log: false}).series : raw.series);
           bounds.push(raw.yBounds);
         }
         for (const [low, high] of bounds) {
@@ -64,17 +72,19 @@ function schedule(ids: Iterable<number>) {
       });
       const x = Float64Array.from([...new Set([...series, ...rawSeries].flatMap(([xs]) => [...xs]))].sort((a, b) => a - b));
       const snapshot: CurveSnapshot = {
-        x, series, rawSeries, counts: series.map(([xs]) => xs.length),
+        x, series, rawSeries, originalSeries, counts: series.map(([xs]) => xs.length),
         yBounds: [min, max],
         pending: selected.some(source => source && ["queued", "running"].includes(source.status)),
         nonfinite: histories.reduce((sum, history) => sum + history.series.filter(series => series.metric === subscription.metric)
           .reduce((count, series) => count + series.nonfinite, 0), 0),
-        warnings: [...new Set(histories.flatMap(history => history.warnings)),
+        warnings: [...new Set(histories.flatMap(history => history.warnings)
+          .filter(warning => !/^\d+ selected sources have no recorded values for the requested metrics; missing values are ignored\.$/.test(warning))),
           ...(excluded ? [`${excluded} non-positive or unrepresentable values omitted from this view.`] : [])],
         error: [...new Set(selected.map(source => source?.error).filter(Boolean))].join(" "),
         transform: subscription.transform,
       };
-      self.postMessage({id, snapshot}, {transfer: [x.buffer, ...[...series, ...rawSeries].flatMap(([xs, ys]) => [xs.buffer, ys.buffer])]});
+      self.postMessage({id, snapshot}, {transfer: [...new Set([x.buffer,
+        ...[...series, ...rawSeries, ...originalSeries].flatMap(([xs, ys]) => [xs.buffer, ys.buffer])])]});
     }
     dirty.clear();
   }, 100);
@@ -168,7 +178,7 @@ function reset(source: Source) {
 self.onmessage = event => {
   const message = event.data;
   if (message.type === "subscribe") {
-    const subscription: Subscription = {requests: message.requests, metric: message.metric, transform: message.transform};
+    const subscription: Subscription = {requests: message.requests, metric: message.metric, transform: message.transform, lanes: message.lanes};
     subscriptions.set(message.id, subscription);
     for (const request of subscription.requests) {
       if (!request) continue;

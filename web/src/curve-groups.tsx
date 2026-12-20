@@ -1,15 +1,16 @@
 import {memo, useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {ChevronDown, ChevronLeft, ChevronRight, GripVertical, RefreshCw} from "lucide-react";
 import {MetricChart, type WorkspaceRun} from "./metric-chart";
-import {emptyCurve, historyRequest, metricGroups, sourceKey, watchCurve, type CurveSnapshot, type HistoryRequest, type RunMetadata} from "./curve-data";
+import {emptyCurve, historyRequest, sourceKey, watchCurve, type CurveSnapshot, type HistoryRequest, type RunMetadata} from "./curve-data";
 import type {StepRange} from "./inspector";
 import {Button} from "@/components/ui/button";
-import {loadChartSettings, saveChartSettings, type ChartSettings, type CurveTransform} from "./chart-settings";
+import {type ChartSettings, type CurveTransform} from "./chart-settings";
 import {availableSources, selectedSources, selectionError} from "./source-aggregation";
-import type {ChartAxis} from "./api";
 import {Select, SelectContent, SelectItem, SelectTrigger} from "@/components/ui/select";
 import {orderedMetrics} from "./chart-layout";
 import {useChartDrag, type ChartMoveHandlers} from "./use-chart-drag";
+import {trajectoryPlan} from "./group-trajectories";
+import {defaultFigure, figureDescription, figureSources, type WorkspaceFigure} from "./figures";
 
 const listeners = new Map<Element, (visible: boolean) => void>();
 let observer: IntersectionObserver | undefined;
@@ -38,49 +39,54 @@ interface GroupProps {
   available: string[];
   runs: WorkspaceRun[];
   details: Record<string, RunMetadata>;
-  axis: ChartAxis;
+  figures: WorkspaceFigure[];
+  onFigureSettings: (id: string, settings: ChartSettings) => Promise<boolean>;
+  onRemoveFigure: (id: string) => void;
   range: StepRange;
   generation: number;
   focused: string | null;
   onFocus: (metric: string | null) => void;
   columns: number;
   pinned: string[];
+  pinningDisabled: boolean;
   onPin: (metric: string) => void;
 }
 
-function LoadedCurve({pageMetrics, metric, active, onMoveStart, onMoveKey, onWidthChange, ...props}: GroupProps & ChartMoveHandlers & {
-  pageMetrics: string[]; metric: string; active: boolean; onWidthChange: (metric: string, width: ChartSettings["width"]) => void;
+function LoadedCurve({pageMetrics, metric: figureId, active, onMoveStart, onMoveKey, ...props}: GroupProps & ChartMoveHandlers & {
+  pageMetrics: string[]; metric: string; active: boolean;
 }) {
-  const [settings, setSettings] = useState(() => loadChartSettings(metric));
+  const figure = props.figures.find(figure => figure.id === figureId) ?? defaultFigure(figureId);
+  const {metric, settings} = figure;
+  const axis = settings.axis ?? "step";
+  const requestedMetrics = [...new Set(pageMetrics.map(id => props.figures.find(figure => figure.id === id)?.metric ?? id))].sort();
   const sources = availableSources(props.runs);
   const inputs = settings.aggregation ? selectedSources(sources, settings.aggregation) : [];
   const problem = settings.aggregation ? selectionError(inputs) : "";
+  const plan = useMemo(() => trajectoryPlan(props.runs), [props.runs]);
+  const lanes = settings.aggregation?.mode === "overlay"
+    ? plan.lanes.flatMap(lane => inputs.map((_, source) => lane.map(run => run * inputs.length + source)))
+    : plan.lanes;
   const requests: (HistoryRequest | null)[] = props.runs.flatMap(run => {
-    const detail = props.details[sourceKey(run)];
-    const files = new Set(availableSources([run]));
-    if (settings.aggregation?.mode === "overlay") return inputs.map(source => detail && files.has(source)
-      ? historyRequest({...run, source}, detail, pageMetrics, props.axis, props.range, props.generation) : null);
+    const files = figureSources(run, settings);
+    const detail = props.details[sourceKey({...run, source: files[0]})];
+    if (settings.aggregation?.mode === "overlay") return inputs.map(source => {
+      const metadata = props.details[sourceKey({...run, source})];
+      return metadata && files.includes(source)
+        ? historyRequest({...run, source}, metadata, requestedMetrics, axis, props.range, props.generation) : null;
+    });
     if (settings.aggregation) {
-      const selected = inputs.filter(source => files.has(source));
-      return [detail && selected.length ? historyRequest(run, detail, pageMetrics, props.axis, props.range,
-        props.generation, {files: selected, mode: settings.aggregation.mode}) : null];
+      return [detail && files.length ? historyRequest(run, detail, requestedMetrics, axis, props.range,
+        props.generation, {files, mode: settings.aggregation.mode}) : null];
     }
-    return [detail && files.has(run.source)
-      ? historyRequest(run, detail, pageMetrics, props.axis, props.range, props.generation) : null];
+    return [detail && files.length
+      ? historyRequest({...run, source: files[0]}, detail, requestedMetrics, axis, props.range, props.generation) : null];
   });
   const transform: CurveTransform = {smoothing: settings.smoothing, log: settings.scale === "log"};
   const transformKey = JSON.stringify(transform);
-  const key = JSON.stringify(requests.map(request => request?.key));
-  const scope = JSON.stringify([metric, requests.map(request => request?.params)]);
+  const key = JSON.stringify([requests.map(request => request?.key), lanes]);
+  const scope = JSON.stringify([metric, requests.map(request => request?.params), lanes]);
   const [state, setState] = useState<{key: string; scope: string; curve: CurveSnapshot}>({key, scope, curve: emptyCurve});
   const subscription = useRef<ReturnType<typeof watchCurve> | null>(null);
-  useEffect(() => {
-    const changed = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail === metric) setSettings(loadChartSettings(metric));
-    };
-    window.addEventListener("et-chart-settings-changed", changed);
-    return () => window.removeEventListener("et-chart-settings-changed", changed);
-  }, [metric]);
   useEffect(() => {
     if (!active || problem) return;
     if (state.key === key && !state.curve.pending && !state.curve.error &&
@@ -92,37 +98,32 @@ function LoadedCurve({pageMetrics, metric, active, onMoveStart, onMoveKey, onWid
           curve.pending && curve.x.length < previous.curve.x.length
           ? {...previous.curve, pending: true, error: curve.error} : curve,
       }));
-    }, transform);
+    }, transform, lanes);
     subscription.current = current;
     return () => {current.stop(); subscription.current = null;};
   }, [key, scope, metric, active, problem, transformKey]);
   const curve = problem ? {...emptyCurve, pending: false, error: problem} :
     state.scope === scope && JSON.stringify(state.curve.transform) === transformKey ? state.curve :
     state.scope === scope && state.curve.error ? {...emptyCurve, pending: false, error: state.curve.error} : emptyCurve;
-  function applySettings(next: ChartSettings) {
-    setSettings(next);
-    onWidthChange(metric, next.width);
-    const saved = saveChartSettings(metric, next);
-    if (saved) window.dispatchEvent(new CustomEvent("et-chart-settings-changed", {detail: metric}));
-    return saved;
-  }
+  const emptySeries = curve.counts.filter((count, index) => count === 0 &&
+    lanes[index]?.some(input => !!requests[input])).length;
   return <div className="relative">
-    <MetricChart metric={metric} sources={sources} axis={props.axis} runs={props.runs} curve={curve} active={active} settings={settings} onSettings={applySettings}
-      pinned={props.pinned.includes(metric)} onPin={() => props.onPin(metric)}
-      onMoveStart={event => onMoveStart(metric, event)} onMoveKey={event => onMoveKey(metric, event)}
-      expanded={props.focused === metric} onExpand={() => props.onFocus(props.focused === metric ? null : metric)} />
+    <MetricChart metric={metric} figureId={figureId} onRemove={() => props.onRemoveFigure(figureId)}
+      sources={sources} axis={axis} runs={plan.runs} curve={curve} active={active} settings={settings}
+      onSettings={settings => props.onFigureSettings(figureId, settings)}
+      pinned={props.pinned.includes(figureId)} pinningDisabled={props.pinningDisabled} onPin={() => props.onPin(figureId)}
+      onMoveStart={event => onMoveStart(figureId, event)} onMoveKey={event => onMoveKey(figureId, event)}
+      expanded={props.focused === figureId} onExpand={() => props.onFocus(props.focused === figureId ? null : figureId)} />
     {curve.pending && active && <span role="status" aria-label={`Loading ${metric}`} className="sr-only">Refreshing chart</span>}
     {curve.error && <div role="alert" className="mt-1 flex items-center justify-between gap-2 text-xs text-destructive">
       <span>{curve.error}</span><Button variant="outline" size="xs" onClick={() => subscription.current?.retry()}><RefreshCw />Retry</Button>
     </div>}
     {curve.warnings.length > 0 && <p role="status" className="mt-1 text-xs text-amber-600 dark:text-amber-400">{curve.warnings.join(" ")}</p>}
-    {settings.aggregation && !problem && props.runs.filter(run => !run.files.some(file => file.kind === "metrics" && inputs.includes(file.name)))
-      .map(run => <p key={run.id} role="status" className="mt-1 text-xs text-amber-600 dark:text-amber-400">No matching sources in {run.name}.</p>)}
     {settings.aggregation && !problem && !curve.pending && !curve.error && !curve.counts.some(count => count > 0) &&
-      <p role="status" className="mt-1 text-xs text-muted-foreground">No finite {settings.smoothing > 0 ? "smoothed " : ""}values for this metric in the selected sources.</p>}
-    {settings.aggregation?.mode === "overlay" && !curve.pending && !curve.error && curve.counts.some(count => count > 0) && curve.counts.includes(0) &&
+      <p role="status" className="mt-1 text-xs text-muted-foreground">No data</p>}
+    {settings.aggregation?.mode === "overlay" && !curve.pending && !curve.error && curve.counts.some(count => count > 0) && emptySeries > 0 &&
       <p role="status" className="mt-1 text-xs text-muted-foreground">
-        {curve.counts.filter(count => count === 0).length} run/source series have no finite {settings.smoothing > 0 ? "smoothed " : ""}values for this metric.
+        {emptySeries} empty series
       </p>}
   </div>;
 }
@@ -132,20 +133,11 @@ function CurvePage({metrics, dragMetric, dragTarget, dragAfter, ...props}: Group
 }) {
   const {ref, visible} = useVisible();
   const [visited, setVisited] = useState(false);
-  const [widths, setWidths] = useState<Record<string, ChartSettings["width"]>>({});
-  useEffect(() => {
-    const changed = (event: Event) => {
-      if (event instanceof CustomEvent && metrics.includes(event.detail)) {
-        setWidths(previous => ({...previous, [event.detail]: loadChartSettings(event.detail).width}));
-      }
-    };
-    window.addEventListener("et-chart-settings-changed", changed);
-    return () => window.removeEventListener("et-chart-settings-changed", changed);
-  }, [metrics]);
   useEffect(() => {if (visible) setVisited(true);}, [visible]);
   return <div ref={ref} className="curve-page grid min-w-0 grid-cols-[repeat(60,minmax(0,1fr))] gap-4">
     {metrics.map(metric => {
-      const width = Object.hasOwn(widths, metric) ? widths[metric] : loadChartSettings(metric).width;
+      const figure = props.figures.find(figure => figure.id === metric) ?? defaultFigure(metric);
+      const width = figure.settings.width;
       const span = props.focused ? 60 : width ? {quarter: 15, third: 20, half: 30, wide: 60}[width] : 60 / props.columns;
       return <div key={metric} data-metric-slot={metric} data-chart-width={width} data-drop-position={dragTarget === metric ? dragAfter ? "after" : "before" : undefined}
       data-drag-source={dragMetric === metric || undefined} className="relative min-w-0 rounded-2xl" style={{gridColumn: `span ${span}`}}>
@@ -153,9 +145,8 @@ function CurvePage({metrics, dragMetric, dragTarget, dragAfter, ...props}: Group
         props.columns === 1 ? `inset-x-1 h-0.5 ${dragAfter ? "-bottom-[9px]" : "-top-[9px]"}`
           : `inset-y-1 w-0.5 ${dragAfter ? "-right-[9px]" : "-left-[9px]"}`}`} />}
       <div className={`transition-opacity duration-150 motion-reduce:transition-none ${dragMetric === metric ? "opacity-35" : ""}`}>
-        {visited ? <LoadedCurve {...props} metric={metric} pageMetrics={metrics} active={visible}
-          onWidthChange={(metric, width) => setWidths(previous => ({...previous, [metric]: width}))} /> :
-          <div style={{minHeight: loadChartSettings(metric).height + 64}} className="canvas-panel rounded-2xl p-3 font-mono text-xs text-muted-foreground">{metric}</div>}
+        {visited ? <LoadedCurve {...props} metric={metric} pageMetrics={metrics} active={visible} /> :
+          <div style={{minHeight: figure.settings.height + 64}} className="canvas-panel rounded-2xl p-3 font-mono text-xs text-muted-foreground">{figure.metric}</div>}
       </div>
     </div>;})}
   </div>;
@@ -183,12 +174,12 @@ function MetricSection({group, metrics, search, rows, configuredColumns, onColum
         {collapsed ? <ChevronRight /> : <ChevronDown />}<h2 className="text-sm font-semibold">{group}</h2>
       </Button>
       <div className="ml-auto flex items-center gap-2">
-      <Select value={String(configuredColumns)} onValueChange={value => onColumnsChange(Number(value))}>
+      <Select value={String(configuredColumns)} disabled={props.pinningDisabled} onValueChange={value => onColumnsChange(Number(value))}>
         <SelectTrigger aria-label={`Columns for ${group}`} className="section-layout-control" size="sm"><span>{configuredColumns} {configuredColumns === 1 ? "column" : "columns"}</span></SelectTrigger>
         <SelectContent position="popper" align="end">{[1, 2, 3, 4, 5].map(count =>
           <SelectItem key={count} value={String(count)}>{count} {count === 1 ? "column" : "columns"}</SelectItem>)}</SelectContent>
       </Select>
-      <Select value={String(rows)} onValueChange={value => onRowsChange(Number(value))}>
+      <Select value={String(rows)} disabled={props.pinningDisabled} onValueChange={value => onRowsChange(Number(value))}>
         <SelectTrigger aria-label={`Rows for ${group}`} className="section-layout-control" size="sm"><span>{rows} {rows === 1 ? "row" : "rows"}</span></SelectTrigger>
         <SelectContent position="popper" align="end">{[1, 2, 3, 4, 5].map(count =>
           <SelectItem key={count} value={String(count)}>{count} {count === 1 ? "row" : "rows"}</SelectItem>)}</SelectContent>
@@ -235,16 +226,27 @@ export const CurveGroups = memo(function CurveGroups({available, search, section
   onRowsChange: (section: string, rows: number) => void;
   onMove: (section: string, metrics: string[], metric: string, target: string, after: boolean) => void;
 }) {
-  const groups = useMemo(() => metricGroups(available, search), [available, search]);
-  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
+  function figureGroups(search: string) {
+    const terms = search.trim().toLowerCase().split(/\s+/);
+    const result = new Map<string, string[]>();
+    for (const id of available) {
+      const figure = props.figures.find(figure => figure.id === id) ?? defaultFigure(id);
+      if (!terms.every(term => `${figure.metric} ${figureDescription(figure)}`.toLowerCase().includes(term))) continue;
+      const group = figure.metric.includes("/") ? figure.metric.split("/")[0] || "Other" : "Other";
+      result.set(group, [...result.get(group) ?? [], id]);
+    }
+    return result;
+  }
+  const groups = figureGroups(search);
+  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 680px)").matches);
   useEffect(() => {
-    const media = window.matchMedia("(min-width: 1280px)");
+    const media = window.matchMedia("(min-width: 680px)");
     const change = () => setWide(media.matches);
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
   const matching = new Set([...groups.values()].flat());
-  const allGroups = metricGroups(available, "");
+  const allGroups = figureGroups("");
   const sections = [
     {id: "pinned", group: "Pinned", metrics: props.pinned.filter(metric => matching.has(metric))},
     ...[...groups].map(([group, metrics]) => ({id: `group:${group}`, group,

@@ -5,7 +5,6 @@ import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Checkbox} from "@/components/ui/checkbox";
 import {Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle} from "@/components/ui/dialog";
-import {Select, SelectContent, SelectItem, SelectTrigger} from "@/components/ui/select";
 import {ActionDropdown, ContextActions, type MenuAction} from "./action-menu";
 import {RunsPanel} from "./runs-panel";
 import {dissolveGroup, setGroupVisibility, type Workspace, type WorkspaceGroup} from "./workspace";
@@ -13,7 +12,7 @@ import {GroupSettings} from "./group-settings";
 import {sourceKey, type RunMetadata} from "./curve-data";
 import type {WorkspaceRun} from "./metric-chart";
 import {runColor, useTheme} from "./theme";
-import {RunColorPicker} from "./run-color-picker";
+import {RunSettings} from "./run-settings";
 
 type Edit = {kind: "alias" | "group"; id?: string; title: string; value: string};
 const groupStorageKey = "et-run-groups-v1";
@@ -56,11 +55,10 @@ function NameDialog({edit, onClose, onSave}: {edit: Edit; onClose: () => void; o
         const saved = await onSave(value.trim());
         setBusy(false);
         if (saved) onClose();
-        else setError("Unable to save. Check workspace sync and try again.");
+        else setError("Unable to save.");
       }}>
         <label className="grid gap-2 text-xs">{edit.kind === "alias" ? "Alias" : "Group name"}
           <Input value={value} maxLength={200} disabled={busy} placeholder={edit.kind === "alias" ? "Original name" : undefined}
-            title={edit.kind === "alias" ? "Leave empty to restore the original name" : undefined}
             onChange={event => setValue(event.target.value)} />
         </label>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -80,10 +78,11 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const [storageError, setStorageError] = useState(saved.storageError);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [settingsId, setSettingsId] = useState<string | null>(null);
-  const [colorId, setColorId] = useState<string | null>(null);
+  const [runSettingsId, setRunSettingsId] = useState<string | null>(null);
   const [clipboardError, setClipboardError] = useState("");
   const groups = workspace?.groups ?? [];
   const settingsGroup = groups.find(group => group.id === settingsId);
+  const settingsRun = runs.find(run => run.id === runSettingsId);
   const selected = workspace?.selected ?? [];
   const disabled = !workspace || saving;
   useEffect(() => {
@@ -100,7 +99,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const editColor = (run: WorkspaceRun) => {
     const group = styledGroup(run);
     if (group) setSettingsId(group.id);
-    else setColorId(run.id);
+    else setRunSettingsId(run.id);
   };
   const newGroup = () => setEdit({kind: "group", title: "Add experiment group", value: ""});
   const change = (fn: (previous: Workspace) => Workspace) => {void update(fn); onSelectionChange();};
@@ -111,13 +110,14 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const visibility = (id: string, visible: boolean) => change(previous => setGroupVisibility(previous, id, visible));
   async function copyPath(run: WorkspaceRun) {
     try {await navigator.clipboard.writeText(run.root); setClipboardError("");}
-    catch {setClipboardError("Unable to copy the path. Open Info to select and copy it manually.");}
+    catch {setClipboardError("Unable to copy the path.");}
   }
   const addActions = (groupId?: string): MenuAction[] => [
     {label: "Add experiment", icon: <Plus />, disabled: !canAdd || saving, onSelect: () => onAdd(groupId)},
     {label: "Add experiment group", icon: <FolderPlus />, disabled, onSelect: newGroup},
   ];
   const runActions = (run: WorkspaceRun): MenuAction[] => [
+    {label: "Experiment settings", icon: <Settings2 />, disabled, onSelect: () => setRunSettingsId(run.id)},
     {label: selected.includes(run.id) ? "Hide experiment" : "Show experiment", icon: selected.includes(run.id) ? <EyeOff /> : <Eye />,
       disabled, onSelect: () => toggle(run.id, !selected.includes(run.id))},
     {label: "Info", icon: <Info />, onSelect: () => onInspect(run.id)},
@@ -143,7 +143,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
       onSelect: () => change(previous => dissolveGroup(previous, id))},
   ];
   const addButton = <ActionDropdown actions={addActions()} hover>
-    <Button size="icon" variant="ghost" aria-label="Add run directory" title="Add experiment or group" disabled={disabled}>
+    <Button size="icon" variant="ghost" aria-label="Add run directory" disabled={disabled}>
       <Plus />
     </Button>
   </ActionDropdown>;
@@ -163,32 +163,18 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
 
   function row(run: WorkspaceRun) {
     const detail = details[sourceKey(run)];
-    const files = detail?.run.files ?? run.files;
     return <ContextActions key={run.id} actions={runActions(run)}>
       <div data-selected={selected.includes(run.id)} data-search-match={!!(matches(run) || (run.groupId && groupMatches(run.groupId)))}
         className="run relative flex min-w-0 items-center gap-2 rounded-xl border px-2 py-1.5">
         {checkbox(run, `run-${run.id}`)}
         <label htmlFor={`run-${run.id}`} className="run-name min-w-0 flex-1 cursor-pointer truncate text-xs leading-5 font-medium"
-          title={`${run.name}\n${run.root}\n${detail ? `${detail.rows} steps\n` : ""}Last write: ${new Date((detail?.run.modified ?? run.modified) * 1000).toLocaleString()}`}>{run.name}</label>
+          title={`${run.name}\n${run.root}\n${run.source}\n${detail ? `${detail.rows} steps\n` : ""}Last write: ${new Date((detail?.run.modified ?? run.modified) * 1000).toLocaleString()}`}>{run.name}</label>
         <div className="run-actions">
-          {styledGroup(run) ? <Button variant="ghost" size="icon-xs" aria-label={`Color for ${run.name}`}
-            title="Group color" disabled={disabled} onClick={() => editColor(run)}><Palette /></Button>
-            : <RunColorPicker name={run.name} color={run.color} disabled={disabled} open={colorId === run.id}
-              onOpenChange={open => setColorId(open ? run.id : null)}
-              onSave={color => update(previous => ({...previous,
-                runs: previous.runs.map(item => item.id === run.id ? {...item, color} : item)}))} />}
-          <Select value={run.source} disabled={saving} onValueChange={source => change(previous => ({...previous,
-            runs: previous.runs.map(r => r.id === run.id ? {...r, source, files} : r)}))}>
-            <SelectTrigger aria-label={`Source for ${run.name}`} title={run.source} size="sm"
-              className="w-6 shrink-0 gap-0 border-transparent px-1 dark:bg-transparent"><span className="sr-only">{run.source}</span></SelectTrigger>
-            <SelectContent position="popper" align="start">{files.filter(file => file.kind === "metrics" || !files.some(file => file.kind === "metrics")).map(file =>
-              <SelectItem key={file.name} value={file.name}>{file.stream ?? "default"} · rank {file.rank}</SelectItem>)}</SelectContent>
-          </Select>
-          <Button variant="ghost" size="icon-xs" aria-label={`Details for ${run.name}`} onClick={() => onInspect(run.id)}><Info /></Button>
+          <Button variant="ghost" size="icon-xs" aria-label={`Settings for experiment ${run.name}`} disabled={disabled}
+            onClick={() => setRunSettingsId(run.id)}><Settings2 /></Button>
           <ActionDropdown actions={runActions(run)}>
             <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${run.name}`}><MoreHorizontal /></Button>
           </ActionDropdown>
-          <Button variant="ghost" size="icon-xs" aria-label={`Remove ${run.name}`} disabled={saving} onClick={() => remove(run)}><X /></Button>
         </div>
       </div>
     </ContextActions>;
@@ -222,7 +208,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
         <div className="run-search-input relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
           <Input className="border-transparent bg-muted/40 pl-8 shadow-none dark:bg-muted/30" aria-label="Search runs"
-            placeholder="Search runs or groups" value={search} onChange={event => onSearch(event.target.value)} />
+            placeholder="Search" value={search} onChange={event => onSearch(event.target.value)} />
         </div>{addButton}
       </div>
       <ContextActions actions={[...addActions(),
@@ -266,13 +252,24 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
         </div>
       </ContextActions>
       {clipboardError && <p role="alert" className="text-xs text-destructive">{clipboardError}</p>}
-      {storageError && <p role="status" className="text-xs text-destructive">Unable to save group state in this browser. Changes may be lost on reload.</p>}
+      {storageError && <p role="status" className="text-xs text-destructive">Unable to save group state.</p>}
     </RunsPanel>
+    {settingsRun && <RunSettings key={settingsRun.id} run={{...settingsRun,
+      files: details[sourceKey(settingsRun)]?.run.files ?? settingsRun.files}} groupColor={!!styledGroup(settingsRun)}
+      onClose={() => setRunSettingsId(null)}
+      onGroupSettings={() => {const group = styledGroup(settingsRun); if (group) {setRunSettingsId(null); setSettingsId(group.id);}}}
+      onSave={async settings => {
+        const saved = await update(previous => ({...previous,
+          runs: previous.runs.map(run => run.id === settingsRun.id ? {...run, ...settings,
+            color: styledGroup(settingsRun) ? run.color : settings.color,
+            files: details[sourceKey(settingsRun)]?.run.files ?? run.files} : run)}));
+        return saved;
+      }} />}
     {settingsGroup && <GroupSettings key={settingsGroup.id} group={settingsGroup}
       defaultColor={workspace?.runs.find(run => run.groupId === settingsGroup.id)?.color ?? "#8b9eff"}
       onClose={() => setSettingsId(null)}
-      onSave={style => update(previous => ({...previous,
-        groups: previous.groups.map(group => group.id === settingsGroup.id ? {...group, style} : group)}))} />}
+      onSave={settings => update(previous => ({...previous,
+        groups: previous.groups.map(group => group.id === settingsGroup.id ? {...group, ...settings} : group)}))} />}
     {edit && <NameDialog edit={edit} onClose={() => setEdit(null)} onSave={name => {
       if (edit.id && !(edit.kind === "alias" ? workspace?.runs : workspace?.groups)?.some(item => item.id === edit.id)) {
         return Promise.resolve(false);

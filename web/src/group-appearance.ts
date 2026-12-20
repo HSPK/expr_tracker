@@ -3,10 +3,11 @@ import type {WorkspaceGroup} from "./workspace";
 
 export function applyGroupStyles(runs: WorkspaceRun[], groups: WorkspaceGroup[]): WorkspaceRun[] {
   const byId = new Map(groups.map(group => [group.id, group]));
-  return runs.map(run => {
+  return runs.map((run, order) => {
     const group = run.groupId ? byId.get(run.groupId) : undefined;
     return {...run, color: group?.style?.color ?? run.color,
-      legendGroup: group?.style ? {id: group.id, label: group.style.label} : undefined};
+      legendGroup: group?.style ? {id: group.id, label: group.style.label} : undefined,
+      trajectoryGroup: group?.merge ? {id: group.id, label: group.style?.label ?? group.name, order} : undefined};
   });
 }
 

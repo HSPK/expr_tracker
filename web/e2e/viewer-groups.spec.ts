@@ -1,11 +1,13 @@
 import {test, expect, type Page} from "@playwright/test";
 import {join} from "node:path";
-import {setupViewer, addRun, hoverCurve} from "./viewer-fixtures";
+import {mkdir, writeFile} from "node:fs/promises";
+import {setupViewer, addRun, hoverChart, hoverCurve, inspectRun} from "./viewer-fixtures";
 
 let directory: string;
 let alternate: string;
 let address: string;
-const {addAggregationRuns} = setupViewer(fixture => {({directory, alternate, address} = fixture);});
+let key: string;
+const {addAggregationRuns} = setupViewer(fixture => {({directory, alternate, address, key} = fixture);});
 
 async function createGroup(page: Page, name: string, expand = true) {
   await page.getByRole("button", {name: "Add run directory", exact: true}).hover();
@@ -105,18 +107,18 @@ test("groups experiments, toggles mixed selections, and dissolves without removi
 test("aliases survive metadata refresh and Info opens centered with the original name", async ({page}) => {
   await page.goto(address);
   await addRun(page, join(directory, "demo", "training"));
-  await page.locator(".run").click({button: "right"});
-  await page.getByRole("menuitem", {name: "Rename alias", exact: true}).click();
+  await page.getByRole("button", {name: "Settings for experiment training", exact: true}).click();
+  const settings = page.getByRole("dialog", {name: "Experiment settings", exact: true});
+  await settings.getByLabel("Alias", {exact: true}).fill("Baseline A");
+  await settings.getByRole("button", {name: "Save", exact: true}).click();
   const dialog = page.getByRole("dialog", {name: "Rename experiment alias", exact: true});
   await expect(dialog.locator('[data-slot="dialog-description"]:visible')).toHaveCount(0);
-  await dialog.getByLabel("Alias", {exact: true}).fill("Baseline A");
-  await dialog.getByRole("button", {name: "Save", exact: true}).click();
   await expect(page.locator(".run-name")).toHaveText("Baseline A");
   await page.getByRole("button", {name: "Refresh", exact: true}).click();
   await page.reload();
   await expect(page.locator(".run-name")).toHaveText("Baseline A");
   await expect(page.getByLabel("loss legend", {exact: true})).toContainText("Baseline A");
-  await page.getByRole("button", {name: "Details for Baseline A", exact: true}).click();
+  await inspectRun(page, "Baseline A");
   const info = page.getByRole("dialog", {name: "Baseline A", exact: true});
   await expect(info).toContainText("Original name: training");
   await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
@@ -302,6 +304,13 @@ test("a unified group keeps overlay trajectories separate and exports a single g
   const labels = await page.evaluate(() => Reflect.get(window, "exportedLabels") as string[]);
   expect(labels.filter(label => label === "Overlay group")).toHaveLength(1);
   expect(labels.some(label => label.includes("styled-overlay"))).toBe(false);
+  await page.getByRole("button", {name: "Settings for group Overlay group", exact: true}).click();
+  await page.getByRole("switch", {name: "Merge trajectories into one continuous line", exact: true}).check();
+  await page.getByRole("dialog", {name: "Group settings", exact: true}).getByRole("button", {name: "Save", exact: true}).click();
+  await expect(chart).toHaveAttribute("data-series-points", "3,2,3,3,3,3,3,3");
+  await hoverCurve(page, "loss");
+  await expect(chart.getByRole("tooltip").locator('[data-tooltip-value="smoothed"]'))
+    .toHaveText(["4", "6", "8", "10", "12", "14", "16", "18"]);
 });
 
 test("experiment colors support quick presets, custom colors and group overrides", async ({page, context}) => {
@@ -309,23 +318,24 @@ test("experiment colors support quick presets, custom colors and group overrides
   await addRun(page, join(directory, "demo", "training"));
   const row = page.locator(".run").filter({has: page.getByText("training", {exact: true})});
   await row.hover();
-  await row.getByRole("button", {name: "Color for training", exact: true}).click();
-  const picker = page.getByRole("dialog", {name: "Color for training", exact: true});
+  await row.getByRole("button", {name: "Settings for experiment training", exact: true}).click();
+  const picker = page.getByRole("dialog", {name: "Experiment settings", exact: true});
   await picker.getByRole("button", {name: "Use color #e5c76b", exact: true}).click();
+  await picker.getByRole("button", {name: "Save", exact: true}).click();
   await expect(picker).toBeHidden();
   let workspace = await (await context.request.get(`${address}/api/workspace`)).json();
   expect(workspace.runs[0].color).toBe("#e5c76b");
   await row.click({button: "right"});
   await page.getByRole("menuitem", {name: "Change color", exact: true}).click();
-  await picker.getByLabel("Custom color", {exact: true}).fill("#123abc");
-  await picker.getByRole("button", {name: "Apply", exact: true}).click();
+  await picker.getByLabel("Color", {exact: true}).fill("#123abc");
+  await picker.getByRole("button", {name: "Save", exact: true}).click();
   await expect(picker).toBeHidden();
   await page.reload();
   await page.setViewportSize({width: 390, height: 800});
   await page.getByRole("button", {name: "Run and metric controls", exact: true}).click();
   await row.hover();
-  await row.getByRole("button", {name: "Color for training", exact: true}).click();
-  await expect(picker.getByLabel("Custom color", {exact: true})).toHaveValue("#123abc");
+  await row.getByRole("button", {name: "Settings for experiment training", exact: true}).click();
+  await expect(picker.getByLabel("Color", {exact: true})).toHaveValue("#123abc");
   const box = (await picker.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
@@ -333,13 +343,15 @@ test("experiment colors support quick presets, custom colors and group overrides
     if (route.request().method() === "PUT") await route.fulfill({status: 500, json: {error: "Save unavailable"}});
     else await route.continue();
   });
+
   await picker.getByRole("button", {name: "Use color #e5c76b", exact: true}).click();
-  await expect(picker.getByRole("alert")).toContainText("Unable to save color");
+  await picker.getByRole("button", {name: "Save", exact: true}).click();
+  await expect(picker.getByRole("alert")).toContainText("Unable to save experiment settings");
   workspace = await (await context.request.get(`${address}/api/workspace`)).json();
   expect(workspace.runs[0].color).toBe("#123abc");
   await page.unroute("**/api/workspace");
-  await picker.getByLabel("Custom color", {exact: true}).fill("#123abc");
-  await picker.getByRole("button", {name: "Apply", exact: true}).click();
+  await picker.getByLabel("Color", {exact: true}).fill("#123abc");
+  await picker.getByRole("button", {name: "Save", exact: true}).click();
   await expect(picker).toBeHidden();
   await page.setViewportSize({width: 1280, height: 900});
   await createGroup(page, "Colors");
@@ -350,9 +362,93 @@ test("experiment colors support quick presets, custom colors and group overrides
   await settings.getByRole("button", {name: "Use color #4dd9b0", exact: true}).click();
   await settings.getByRole("button", {name: "Save", exact: true}).click();
   await row.hover();
-  await row.getByRole("button", {name: "Color for training", exact: true}).click();
+  await row.getByRole("button", {name: "Settings for experiment training", exact: true}).click();
+  await picker.getByLabel("Alias", {exact: true}).fill("Color alias");
+  await picker.getByRole("button", {name: "Save", exact: true}).click();
+  await page.getByRole("button", {name: "Settings for experiment Color alias", exact: true}).click();
+  await picker.getByRole("button", {name: "Edit group color", exact: true}).click();
   await expect(settings).toBeVisible();
   workspace = await (await context.request.get(`${address}/api/workspace`)).json();
   expect(workspace.groups[0].style.color).toBe("#4dd9b0");
   expect(workspace.runs[0].color).toBe("#123abc");
+});
+
+test("merges group trajectories continuously with later-run precedence, shared persistence and post-merge EMA", async ({page, browser}) => {
+  await page.setViewportSize({width: 1600, height: 1000});
+  await page.goto(address);
+  for (const [name, points] of [
+    ["segment-first", [[0, 2], [2, 4]]],
+    ["segment-later", [[2, 8], [4, 10]]],
+    ["segment-last", [[10, 20], [11, 22]]],
+  ] as const) {
+    const root = join(directory, name);
+    await mkdir(root);
+    await writeFile(join(root, "metrics.train-r0.jsonl"), points.map(([step, loss]) =>
+      JSON.stringify({_step: step, _time: step + 100, loss})).join("\n") + "\n");
+    await addRun(page, root);
+  }
+  await createGroup(page, "Continuous");
+  for (const name of ["segment-first", "segment-later", "segment-last"]) await moveToGroup(page, name, "Continuous");
+  const group = page.getByRole("region", {name: "Experiment group Continuous", exact: true});
+  for (const row of await group.locator(".run").all()) await expect(row.locator(".run-actions button")).toHaveCount(2);
+  const chart = page.locator('[data-metric="loss"]');
+  await expect(chart).toHaveAttribute("data-series-points", "2,2,2");
+  await page.getByRole("button", {name: "Settings for group Continuous", exact: true}).click();
+  const settings = page.getByRole("dialog", {name: "Group settings", exact: true});
+  await settings.getByRole("switch", {name: "Merge trajectories into one continuous line", exact: true}).check();
+  await page.route("**/api/workspace", route => route.request().method() === "PUT"
+    ? route.fulfill({status: 500, json: {error: "Merge save failed"}}) : route.continue());
+  await settings.getByRole("button", {name: "Save", exact: true}).click();
+  await expect(settings.getByRole("alert")).toContainText("Unable to save group settings");
+  await expect(chart).toHaveAttribute("data-series-points", "2,2,2");
+  await page.unroute("**/api/workspace");
+  await settings.getByRole("button", {name: "Save", exact: true}).click();
+  await expect(chart).toHaveAttribute("data-series-points", "5");
+  await expect(chart.getByLabel("loss legend", {exact: true})).toHaveText("Continuous");
+  await hoverChart(chart, 2 / 11);
+  await expect(chart.locator(".uplot")).toHaveAttribute("data-x-max", "11");
+  await expect(chart.getByRole("tooltip").locator('[data-tooltip-value="smoothed"]')).toHaveText("8");
+  await page.getByLabel("Search metrics", {exact: true}).focus();
+  await expect.poll(() => chart.locator("canvas").evaluate(element => {
+    if (!(element instanceof HTMLCanvasElement)) throw new Error("Missing chart canvas");
+    const card = element.closest("[data-metric]")!;
+    const over = card.querySelector(".u-over")!.getBoundingClientRect();
+    const canvas = element.getBoundingClientRect();
+    const rgb = getComputedStyle(card.querySelector('[aria-label="loss legend"] > div > span[style]')!)
+      .backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number);
+    const ratio = element.width / canvas.width;
+    const x = Math.round((over.left - canvas.left + over.width * 7 / 11) * ratio);
+    const y = Math.round((over.top - canvas.top) * ratio);
+    const pixels = element.getContext("2d")!.getImageData(x, y, 1, Math.floor(over.height * ratio)).data;
+    let matches = 0;
+    for (let i = 0; i < pixels.length; i += 4)
+      if (pixels[i + 3] > 100 && rgb.every((value, channel) => Math.abs(value - pixels[i + channel]) < 20)) matches++;
+    return matches;
+  })).toBeGreaterThan(0);
+  await group.getByRole("checkbox", {name: "segment-first", exact: true}).uncheck();
+  await group.getByRole("checkbox", {name: "segment-first", exact: true}).check();
+  await hoverChart(chart, 2 / 11);
+  await expect(chart.locator(".uplot")).toHaveAttribute("data-x-max", "11");
+  await expect(chart.getByRole("tooltip").locator('[data-tooltip-value="smoothed"]')).toHaveText("8");
+  await chart.getByRole("button", {name: "Settings for loss", exact: true}).click();
+  const appearance = page.getByRole("dialog", {name: "Edit chart", exact: true});
+  await appearance.getByLabel("EMA weight", {exact: true}).fill("0.5");
+  await appearance.getByRole("button", {name: "Save changes", exact: true}).click();
+  await hoverChart(chart, 0.99);
+  await expect(chart.getByRole("tooltip").locator('[data-tooltip-value="smoothed"]')).toHaveText("17.875");
+  await expect(chart.getByRole("tooltip").locator('[data-tooltip-value="raw"]')).toHaveText("22");
+  await page.reload();
+  await expect(chart).toHaveAttribute("data-series-points", "5");
+  const remote = await browser.newContext();
+  try {
+    expect((await remote.request.post(`${address}/api/login`, {data: {key}})).status()).toBe(204);
+    const other = await remote.newPage();
+    await other.goto(address);
+    await expect(other.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "5");
+    await other.getByRole("button", {name: "Settings for group Continuous", exact: true}).click();
+    await other.getByRole("switch", {name: "Merge trajectories into one continuous line", exact: true}).uncheck();
+    await other.getByRole("dialog", {name: "Group settings", exact: true}).getByRole("button", {name: "Save", exact: true}).click();
+    await page.bringToFront();
+    await expect(chart).toHaveAttribute("data-series-points", "2,2,2");
+  } finally {await remote.close();}
 });

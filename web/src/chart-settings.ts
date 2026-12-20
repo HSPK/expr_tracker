@@ -1,5 +1,6 @@
 import {numericRange} from "./chart-ticks";
 import {aggregationError, type SourceAggregation} from "./source-aggregation";
+import type {ChartAxis} from "./api";
 
 export interface ChartSettings {
   smoothing: number;
@@ -10,6 +11,8 @@ export interface ChartSettings {
   height: number;
   aggregation?: SourceAggregation;
   width?: ChartWidth;
+  source?: string;
+  axis?: ChartAxis;
 }
 export type ChartWidth = "quarter" | "third" | "half" | "wide";
 export const chartWidths: readonly (readonly [ChartWidth, string])[] = [["quarter", "1/4"], ["third", "1/3"], ["half", "1/2"], ["wide", "1/1"]];
@@ -25,6 +28,9 @@ export const defaultChartSettings: ChartSettings = {
 const storageKey = "et-chart-settings-v1";
 
 export function settingsError(settings: ChartSettings): string {
+  if (settings.axis !== undefined && !["step", "time", "relative"].includes(settings.axis)) return "Choose a valid X axis.";
+  if (settings.source !== undefined && (!settings.source.startsWith("metrics") || !settings.source.endsWith(".jsonl") ||
+      /[/\\]/.test(settings.source))) return "Choose a valid metric source.";
   if (settings.width !== undefined && !chartWidths.some(([width]) => width === settings.width)) return "Choose a valid chart width.";
   if (settings.aggregation !== undefined) {
     const problem = aggregationError(settings.aggregation);
@@ -52,8 +58,9 @@ export function loadChartSettings(metric: string): ChartSettings {
     const saved = stored?.aggregation && "metrics" in stored.aggregation
       ? {...stored, aggregation: undefined} : stored;
     if (saved && !settingsError(saved)) {
-      const {smoothing, scale, min, max, points, height, aggregation, width} = saved;
-      return {smoothing, scale, min, max, points, height, ...(aggregation ? {aggregation} : {}), ...(width ? {width} : {})};
+      const {smoothing, scale, min, max, points, height, aggregation, width, source, axis} = saved;
+      return {smoothing, scale, min, max, points, height, ...(aggregation ? {aggregation} : {}), ...(width ? {width} : {}),
+        ...(source ? {source} : {}), ...(axis ? {axis} : {})};
     }
   } catch { /* Corrupt or unavailable storage uses defaults. */ }
   return {...defaultChartSettings};
@@ -64,8 +71,8 @@ export function saveChartSettings(metric: string, settings: ChartSettings): bool
   try {
     let metrics: Record<string, ChartSettings> = {};
     try {metrics = storedSettings();} catch { /* Replace corrupt settings. */ }
-    const {smoothing, scale, min, max, points, height, aggregation, width} = settings;
-    localStorage.setItem(storageKey, JSON.stringify({version: 1, metrics: {...metrics, [metric]: {smoothing, scale, min, max, points, height, aggregation, width}}}));
+    const {smoothing, scale, min, max, points, height, aggregation, width, source, axis} = settings;
+    localStorage.setItem(storageKey, JSON.stringify({version: 1, metrics: {...metrics, [metric]: {smoothing, scale, min, max, points, height, aggregation, width, source, axis}}}));
     return true;
   } catch {
     return false;

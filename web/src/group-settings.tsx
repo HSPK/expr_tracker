@@ -10,11 +10,12 @@ export function GroupSettings({group, defaultColor, onClose, onSave}: {
   group: WorkspaceGroup;
   defaultColor: string;
   onClose: () => void;
-  onSave: (style: GroupStyle | undefined) => Promise<boolean>;
+  onSave: (settings: {style: GroupStyle | undefined; merge: boolean}) => Promise<boolean>;
 }) {
   const [enabled, setEnabled] = useState(!!group.style);
   const [color, setColor] = useState(group.style?.color ?? defaultColor);
   const [label, setLabel] = useState(group.style?.label ?? group.name);
+  const [merge, setMerge] = useState(group.merge ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return <Dialog open onOpenChange={open => {if (!open && !busy) onClose();}}>
@@ -25,11 +26,15 @@ export function GroupSettings({group, defaultColor, onClose, onSave}: {
       </DialogHeader>
       <form className="grid gap-4" onSubmit={async event => {
         event.preventDefault(); setBusy(true); setError("");
-        const saved = await onSave(enabled ? {color, label: label.trim()} : undefined);
+        const saved = await onSave({style: enabled ? {color, label: label.trim()} : undefined, merge});
         setBusy(false);
         if (saved) onClose();
-        else setError("Unable to save group settings. Check workspace sync and try again.");
+        else setError("Unable to save group settings.");
       }}>
+        <label className="flex items-center justify-between gap-3 text-xs">
+          Merge trajectories into one continuous line
+          <Switch checked={merge} disabled={busy} onCheckedChange={setMerge} aria-label="Merge trajectories into one continuous line" />
+        </label>
         <label className="flex items-center justify-between gap-3 text-xs">
           Use group color and label
           <Switch checked={enabled} disabled={busy} onCheckedChange={setEnabled} aria-label="Use group color and label" />

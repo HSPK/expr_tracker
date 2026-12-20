@@ -21,7 +21,7 @@ export function aggregationError(value: SourceAggregation): string {
       !Array.isArray(value.sources) || value.sources.some(source => typeof source !== "string" || !source.length)) {
     return "Invalid source aggregation settings.";
   }
-  if (!value.pattern.trim() && !value.sources.length) return "Choose at least one source or enter a source pattern.";
+  if (!value.pattern.trim() && !value.sources.length) return "Select a source or pattern.";
   return "";
 }
 
@@ -43,7 +43,7 @@ export function selectedSources(available: string[], selection: SourceAggregatio
 }
 
 export function selectionError(sources: string[]): string {
-  if (!sources.length) return "No selected sources match the current runs.";
-  if (sources.length > 128) return "Select at most 128 sources per chart. Narrow the pattern or selection.";
+  if (!sources.length) return "No matching sources.";
+  if (sources.length > 128) return "Select at most 128 sources.";
   return "";
 }

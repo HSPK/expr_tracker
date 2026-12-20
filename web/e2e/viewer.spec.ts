@@ -1,7 +1,7 @@
 import {test, expect} from "@playwright/test";
 import {mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {setupViewer, addRun, hoverCurve} from "./viewer-fixtures";
+import {setupViewer, addRun, hoverCurve, inspectRun, setFigureSource, removeRun} from "./viewer-fixtures";
 
 let directory: string;
 let address: string;
@@ -12,7 +12,7 @@ const {reorderRun} = setupViewer(fixture => { ({directory, address, alternate, k
 test("chart fractions persist without replacing canvases and fit narrow viewports", async ({page}) => {
   const run = join(directory, "fractional-widths");
   await mkdir(run);
-  await writeFile(join(run, "metrics.jsonl"), '{"_step":0,"width/a":1,"width/b":2,"width/c":3,"width/d":4}\n{"_step":1,"width/a":2,"width/b":3,"width/c":4,"width/d":5}\n');
+  await writeFile(join(run, "metrics.train-r0.jsonl"), '{"_step":0,"width/a":1,"width/b":2,"width/c":3,"width/d":4}\n{"_step":1,"width/a":2,"width/b":3,"width/c":4,"width/d":5}\n');
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(address);
   await addRun(page, run);
@@ -124,14 +124,38 @@ test("opens manually added rotated logs, renders charts and inspects exact recor
   await addRun(page, join(directory, "demo", "training"));
   await expect(page.locator(".chart-card")).toContainText("loss");
   await expect(page.locator(".uplot canvas").first()).toBeVisible();
-  await expect(page.locator(".chart-card")).toContainText("1 non-finite observations skipped");
-  await page.getByRole("button", {name: "Details for training", exact: true}).click();
+  await expect(page.locator(".chart-card")).toContainText("1 non-finite value");
+  await inspectRun(page, "training");
   await page.getByRole("tab", {name: "Records", exact: true}).click();
   await expect(page.locator("#table")).toContainText("NaN");
   await expect(page.locator("#table")).toContainText("0.25");
   await page.getByRole("tab", {name: "Config & summary", exact: true}).click();
   await expect(page.locator("#config")).toContainText("learning_rate");
   expect(errors).toEqual([]);
+});
+
+test("recovers chart metadata from a proxy HTML response and reports persistent failures explicitly", async ({page}) => {
+  let failing = false;
+  let injected = false;
+  await page.route("**/api/run?**", async route => {
+    if (!injected || failing) {
+      injected = true;
+      await route.fulfill({status: 502, contentType: "text/html", body: "<!DOCTYPE html><title>Bad Gateway</title>"});
+    } else await route.continue();
+  });
+  await page.goto(address);
+  await addRun(page, join(directory, "demo", "training"));
+  await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "2");
+  await expect(page.locator("#error")).not.toBeVisible();
+  expect(injected).toBe(true);
+  failing = true;
+  await page.getByRole("button", {name: "Refresh", exact: true}).click();
+  await expect(page.locator("#error")).toContainText("/api/run: HTML returned instead of JSON (HTTP 502)");
+  await expect(page.locator("#error")).not.toContainText("SyntaxError");
+  failing = false;
+  await page.getByRole("button", {name: "Refresh", exact: true}).click();
+  await expect(page.locator("#error")).not.toBeVisible();
+  await expect(page.locator('[data-metric="loss"]')).toHaveAttribute("data-series-points", "2");
 });
 
 test("syncs added directories, sources, selection and removals across browsers", async ({page, browser}) => {
@@ -174,9 +198,16 @@ test("syncs added directories, sources, selection and removals across browsers",
   await expect(page.locator(".run")).toHaveCount(2);
   await expect(other.locator(".run")).toHaveCount(2);
   await expect(other.getByRole("checkbox", {name: "training", exact: true})).not.toBeChecked();
-  await page.getByRole("combobox", {name: "Source for other-run"}).click();
-  await page.getByRole("option", {name: "eval · rank 0", exact: true}).click();
-  await expect(other.getByRole("combobox", {name: "Source for other-run"})).toHaveAttribute("title", "metrics.eval.jsonl");
+  const syncedSource = other.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/history/stream" && url.searchParams.get("file") === "metrics.eval.jsonl" && response.ok();
+  });
+  await setFigureSource(page, "loss", "eval");
+  await syncedSource;
+  await expect(other.locator('[data-figure-id="loss"]')).not.toContainText("eval · Step");
+  await other.getByRole("button", {name: "Settings for loss", exact: true}).click();
+  await expect(other.getByRole("combobox", {name: "Figure source", exact: true})).toHaveText("eval");
+  await other.getByRole("button", {name: "Cancel", exact: true}).click();
   await page.reload();
   await expect(page.locator(".run")).toHaveCount(2);
   await expect(page.locator(".run [role=checkbox][data-state=checked]")).toHaveCount(1);
@@ -184,7 +215,7 @@ test("syncs added directories, sources, selection and removals across browsers",
   await page.getByRole("menuitem", {name: "Add experiment", exact: true}).click();
   await expect(page.getByLabel("Server directory path")).toHaveValue(join(alternate, "other-run"));
   await page.getByRole("button", {name: "Cancel", exact: true}).click();
-  await other.getByRole("button", {name: "Remove training", exact: true}).click();
+  await removeRun(other, "training");
   await expect(page.locator(".run")).toHaveCount(1);
   expect(await page.evaluate(() => localStorage.getItem("et-workspace-v1"))).toBeNull();
   expect(await other.evaluate(() => localStorage.getItem("et-workspace-v1"))).toBeNull();
@@ -196,8 +227,7 @@ test("restores run selection and source on reload and persists removals", async 
   await expect(page.getByRole("button", {name: "Live", exact: true})).toHaveAttribute("aria-pressed", "false");
   await addRun(page, join(directory, "demo", "training"));
   await addRun(page, join(alternate, "other-run"));
-  await page.getByRole("combobox", {name: "Source for other-run"}).click();
-  await page.getByRole("option", {name: "eval · rank 0", exact: true}).click();
+  await setFigureSource(page, "loss", "eval");
   await page.getByRole("checkbox", {name: "training", exact: true}).uncheck();
   await expect(page.getByRole("checkbox", {name: "training", exact: true})).toBeEnabled();
   const color = await page.getByRole("checkbox", {name: "other-run", exact: true}).getAttribute("style");
@@ -206,9 +236,11 @@ test("restores run selection and source on reload and persists removals", async 
   await expect(page.getByRole("checkbox", {name: "training", exact: true})).not.toBeChecked();
   await expect(page.getByRole("checkbox", {name: "other-run", exact: true})).toBeChecked();
   await expect(page.getByRole("checkbox", {name: "other-run", exact: true})).toHaveAttribute("style", color!);
-  await expect(page.getByRole("combobox", {name: "Source for other-run"})).toHaveAttribute("title", "metrics.eval.jsonl");
+  await page.getByRole("button", {name: "Settings for loss", exact: true}).click();
+  await expect(page.getByRole("combobox", {name: "Figure source", exact: true})).toHaveText("eval");
+  await page.getByRole("button", {name: "Cancel", exact: true}).click();
   await expect(page.locator('[data-metric="accuracy"]')).toHaveAttribute("data-plot-points", "1");
-  await page.getByRole("button", {name: "Remove training", exact: true}).click();
+  await removeRun(page, "training");
   await expect(page.locator(".run")).toHaveCount(1);
   await expect(page.getByRole("checkbox", {name: "other-run", exact: true})).toBeEnabled();
   await page.reload();
@@ -420,9 +452,10 @@ test("persists independent desktop and mobile panel states and offers mobile run
   await panel.getByLabel("Search runs", {exact: true}).fill("training");
   await panel.getByRole("button", {name: "Collapse Runs panel", exact: true}).click();
   await page.setViewportSize({width: 390, height: 844});
-  for (const name of ["Search runs", "Search metrics"]) await expect(page.getByLabel(name, {exact: true})).not.toBeVisible();
+  await expect(page.getByLabel("Search runs", {exact: true})).not.toBeVisible();
+  await expect(page.getByLabel("Search metrics", {exact: true})).toBeVisible();
   await expect(panel.getByRole("checkbox")).toHaveCount(2);
-  await expect(panel.getByRole("button", {name: "Details for training", exact: true})).toHaveCount(0);
+  await expect(panel.getByRole("button", {name: "Settings for experiment training", exact: true})).toHaveCount(0);
   const chip = panel.locator(".run-rail-item").filter({hasText: "other-run"});
   await chip.locator(".run-rail-name").click();
   await expect(chip.getByRole("checkbox")).not.toBeChecked();
@@ -436,10 +469,10 @@ test("persists independent desktop and mobile panel states and offers mobile run
   await manage.click();
   await expect(manage).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByRole("checkbox")).toHaveCount(2);
-  await expect(panel.getByRole("button", {name: "Details for other-run", exact: true})).toBeVisible();
+  await expect(panel.getByRole("button", {name: "Settings for experiment other-run", exact: true})).toBeVisible();
   await page.reload();
   await expect(manage).toHaveAttribute("aria-expanded", "true");
-  await expect(panel.getByRole("button", {name: "Details for training", exact: true})).toBeVisible();
+  await expect(panel.getByRole("button", {name: "Settings for experiment training", exact: true})).toBeVisible();
   expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("INPUT");
   await manage.click();
   await page.reload();
@@ -471,7 +504,7 @@ for (const colorScheme of ["light", "dark"] as const) test(`indicates each refre
   await page.setViewportSize({width: 1600, height: 1000});
   const root = join(directory, `refresh-border-${colorScheme}`);
   await mkdir(root);
-  await writeFile(join(root, "metrics.jsonl"), '{"_step":0,"train/loss":1,"eval/reward":0.2}\n{"_step":1,"train/loss":0.5,"eval/reward":0.4}\n');
+  await writeFile(join(root, "metrics.train-r0.jsonl"), '{"_step":0,"train/loss":1,"eval/reward":0.2}\n{"_step":1,"train/loss":0.5,"eval/reward":0.4}\n');
   await page.goto(address);
   await addRun(page, root);
   await expect(page.getByLabel(/^Loading (train|eval)\//)).toHaveCount(0);
@@ -570,7 +603,7 @@ test("collapsed rail replaces the brand with expand, adds runs, and selects ever
   await panel.getByRole("button", {name: "Collapse Runs panel", exact: true}).click();
   const extra = join(directory, "rail-added");
   await mkdir(extra);
-  await writeFile(join(extra, "metrics.jsonl"), '{"_step":0,"loss":0.5}\n');
+  await writeFile(join(extra, "metrics.train-r0.jsonl"), '{"_step":0,"loss":0.5}\n');
   await addRun(page, extra);
   await expect(panel.getByRole("checkbox")).toHaveCount(3);
   await expect(panel.getByRole("checkbox", {name: "rail-added", exact: true})).toBeChecked();

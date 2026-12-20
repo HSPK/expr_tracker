@@ -185,10 +185,13 @@ input::placeholder {color: color-mix(in oklch, var(--foreground) 65%, transparen
 @media (max-width: 1023px) {
   .workspace-canvas {flex-direction: column; padding: 0.75rem 1rem}
   .workspace-canvas > main {width: 100%}
-  .runs-panel {position: relative; top: auto; width: 100%; height: auto; min-height: 0; max-height: none; gap: 0.625rem}
-  .run-search-input, .metric-search, .run-search-empty {display: none}
-  .runs-panel-content {display: none}
-  .runs-panel-rail {display: flex; align-items: center; gap: 0.5rem; min-width: 0}
+  .runs-panel {position: relative; top: auto; display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; height: auto; min-height: 0; max-height: none; gap: 0.625rem}
+  .runs-panel > header {grid-area: 1 / 1}
+  .runs-panel-name, .run-search-input, .run-search-empty {display: none}
+  .metric-search {min-width: 0}
+  .runs-panel-content {display: none; grid-column: 1 / -1}
+  .runs-panel-rail {display: flex; grid-column: 1 / -1; align-items: center; gap: 0.5rem; min-width: 0}
+  .runs-panel > [role="status"] {grid-column: 1 / -1}
   .run-selection {flex-direction: row; align-self: auto; gap: 0.375rem; min-width: 0; overflow: auto hidden; padding-block: 0.125rem}
   .run-rail-item {width: auto; max-width: 15rem; height: 2rem; justify-content: flex-start; gap: 0.5rem; padding: 0 0.625rem; background: var(--muted)}
   .run-rail-name {display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 500}
@@ -199,7 +202,7 @@ input::placeholder {color: color-mix(in oklch, var(--foreground) 65%, transparen
   .runs-panel .run-name {padding-right: var(--run-action-space)}
   .runs-panel .run-list {display: none}
   .runs-panel[data-controls-open="true"] .run-list {display: grid; max-height: min(16rem, 40svh)}
-  .runs-panel footer {border-top: 0; padding-top: 0}
+  .runs-panel footer {grid-area: 1 / 2; border-top: 0; padding-top: 0}
   [data-testid="curve-toolbar"] {justify-content: center}
   .curve-axis-tabs {width: 100%}
   .curve-axis-tabs > [role="tab"] {flex: 1}

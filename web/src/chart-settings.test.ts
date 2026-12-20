@@ -49,7 +49,7 @@ it("stores independent per-metric settings and falls back for corrupt storage", 
   const combined = {...defaultChartSettings, aggregation: {mode: "sum" as const, sources: ["metrics.rollout-0.jsonl", "metrics.rollout-1.jsonl"], pattern: ""}};
   expect(saveChartSettings("rollout-0", combined)).toBe(true);
   expect(loadChartSettings("rollout-0")).toEqual(combined);
-  expect(settingsError({...combined, aggregation: {...combined.aggregation, sources: []}})).toContain("Choose");
+  expect(settingsError({...combined, aggregation: {...combined.aggregation, sources: []}})).toContain("source or pattern");
   values.set("et-chart-settings-v1", JSON.stringify({version: 1, metrics: {legacy: {...loss,
     aggregation: {mode: "sum", metrics: ["rollout-0", "rollout-1"], pattern: "rollout-*"},
   }}}));
