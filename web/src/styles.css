@@ -148,7 +148,8 @@
 .run-rail-item:hover {background: var(--muted)}
 .run-rail-name {display: none}
 .run-list {display: grid; margin: 0 -0.25rem; padding: 0 0.25rem 0.25rem}
-:is(.run, .group-row) {--run-surface: var(--card); --run-action-space: 8rem; border-color: transparent; background: var(--run-surface); transition: background-color 150ms, border-color 150ms}
+.runs-panel [data-slot="checkbox"] {transition: none}
+:is(.run, .group-row) {--run-surface: var(--card); --run-action-space: 8rem; border-color: transparent; background: var(--run-surface)}
 .group-row {--run-action-space: 3.5rem}
 :is(.run, .group-row):hover {--run-surface: color-mix(in oklch, var(--foreground) 4%, var(--card))}
 :is(.run, .group-row)[data-selected="true"] {--run-surface: color-mix(in oklch, var(--primary) 6%, var(--card))}

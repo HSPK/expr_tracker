@@ -104,6 +104,50 @@ test("groups experiments, toggles mixed selections, and dissolves without removi
   await expect(page.locator(".run [role=checkbox][data-state=checked]")).toHaveCount(2);
 });
 
+test("sidebar selection stays interactive while saves and metadata are blocked", async ({page}) => {
+  await page.goto(address);
+  await addRun(page, join(directory, "demo", "training"));
+  await addRun(page, join(alternate, "other-run"));
+  await createGroup(page, "Immediate");
+  await moveToGroup(page, "training", "Immediate");
+  await moveToGroup(page, "other-run", "Immediate");
+  const group = page.getByRole("checkbox", {name: "Show group Immediate", exact: true});
+  const training = page.getByRole("checkbox", {name: "training", exact: true});
+  const other = page.getByRole("checkbox", {name: "other-run", exact: true});
+  const workspace = page.getByRole("button", {name: "Workspace", exact: true});
+  await expect(workspace).toBeEnabled();
+  let resume!: () => void;
+  const blocked = new Promise<void>(resolve => {resume = resolve;});
+  let saves = 0;
+  await page.route("**/api/workspace", async route => {
+    if (route.request().method() === "PUT" && ++saves === 1) await blocked;
+    await route.continue();
+  });
+  await page.route("**/api/run?**", async route => {await blocked; await route.continue();});
+  try {
+    await training.uncheck();
+    await expect.poll(() => saves).toBe(1);
+    await expect(group).toHaveAttribute("aria-checked", "mixed");
+    await expect(training).toBeEnabled();
+    await expect(training).toHaveCSS("transition-duration", "0s");
+    await other.uncheck();
+    await expect(group).not.toBeChecked();
+    await group.check();
+    await expect(training).toBeChecked();
+    await expect(other).toBeChecked();
+    await other.uncheck();
+    await expect(group).toHaveAttribute("aria-checked", "mixed");
+    await expect(other).not.toBeChecked();
+    expect(saves).toBe(1);
+  } finally {resume();}
+  await expect.poll(() => saves).toBe(2);
+  await expect(workspace).toBeEnabled();
+  await page.reload();
+  await expect(training).toBeChecked();
+  await expect(other).not.toBeChecked();
+  await expect(group).toHaveAttribute("aria-checked", "mixed");
+});
+
 test("aliases survive metadata refresh and Info opens centered with the original name", async ({page}) => {
   await page.goto(address);
   await addRun(page, join(directory, "demo", "training"));

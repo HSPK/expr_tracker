@@ -15,6 +15,7 @@ import {runColor, useTheme} from "./theme";
 import {RunSettings} from "./run-settings";
 
 type Edit = {kind: "alias" | "group"; id?: string; title: string; value: string};
+type SelectionChange = (workspace: Workspace) => Workspace;
 const groupStorageKey = "et-run-groups-v1";
 
 function loadGroupState() {
@@ -83,8 +84,24 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const groups = workspace?.groups ?? [];
   const settingsGroup = groups.find(group => group.id === settingsId);
   const settingsRun = runs.find(run => run.id === runSettingsId);
-  const selected = workspace?.selected ?? [];
+  const [pending, setPending] = useState<{id: Workspace["id"]; changes: SelectionChange[]} | null>(null);
+  const changes = pending && pending.id === workspace?.id ? pending.changes : null;
+  const selected = workspace ? (changes?.reduce((previous, apply) => apply(previous), workspace) ?? workspace).selected : [];
   const disabled = !workspace || saving;
+  function select(apply: SelectionChange) {
+    if (!workspace) return;
+    setPending(previous => ({id: workspace.id, changes: previous && previous.id === workspace.id
+      ? [...previous.changes, apply] : [apply]}));
+  }
+  // Paint sidebar clicks independently of chart rendering and serialize them behind any active save.
+  useEffect(() => {
+    if (!pending) return;
+    if (!changes) {setPending(null); return;}
+    if (saving) return;
+    setPending(null);
+    void update(previous => changes.reduce((next, apply) => apply(next), previous));
+    onSelectionChange();
+  }, [pending, changes, saving, update, onSelectionChange]);
   useEffect(() => {
     try {
       localStorage.setItem(groupStorageKey, JSON.stringify({version: 1, expanded}));
@@ -105,9 +122,9 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const change = (fn: (previous: Workspace) => Workspace) => {void update(fn); onSelectionChange();};
   const remove = (run: WorkspaceRun) => change(previous => ({...previous, runs: previous.runs.filter(r => r.id !== run.id),
     selected: previous.selected.filter(id => id !== run.id)}));
-  const toggle = (id: string, checked: boolean) => change(previous => ({...previous, selected: checked
+  const toggle = (id: string, checked: boolean) => select(previous => ({...previous, selected: checked
     ? [...new Set([...previous.selected, id])] : previous.selected.filter(value => value !== id)}));
-  const visibility = (id: string, visible: boolean) => change(previous => setGroupVisibility(previous, id, visible));
+  const visibility = (id: string, visible: boolean) => select(previous => setGroupVisibility(previous, id, visible));
   async function copyPath(run: WorkspaceRun) {
     try {await navigator.clipboard.writeText(run.root); setClipboardError("");}
     catch {setClipboardError("Unable to copy the path.");}
@@ -119,7 +136,7 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
   const runActions = (run: WorkspaceRun): MenuAction[] => [
     {label: "Experiment settings", icon: <Settings2 />, disabled, onSelect: () => setRunSettingsId(run.id)},
     {label: selected.includes(run.id) ? "Hide experiment" : "Show experiment", icon: selected.includes(run.id) ? <EyeOff /> : <Eye />,
-      disabled, onSelect: () => toggle(run.id, !selected.includes(run.id))},
+      onSelect: () => toggle(run.id, !selected.includes(run.id))},
     {label: "Info", icon: <Info />, onSelect: () => onInspect(run.id)},
     {label: "Change color", icon: <Palette />, disabled, onSelect: () => editColor(run)},
     {label: "Rename alias", icon: <Pencil />, disabled, onSelect: () => setEdit({kind: "alias", id: run.id,
@@ -134,8 +151,8 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
     {label: "Remove from workspace", icon: <X />, danger: true, disabled, onSelect: () => remove(run)},
   ];
   const groupActions = (id: string, name: string): MenuAction[] => [
-    {label: "Show group", icon: <Eye />, disabled, onSelect: () => visibility(id, true)},
-    {label: "Hide group", icon: <EyeOff />, disabled, onSelect: () => visibility(id, false)},
+    {label: "Show group", icon: <Eye />, onSelect: () => visibility(id, true)},
+    {label: "Hide group", icon: <EyeOff />, onSelect: () => visibility(id, false)},
     {label: "Add experiment to group", icon: <Plus />, disabled: !canAdd || saving, onSelect: () => onAdd(id)},
     {label: "Group settings", icon: <Settings2 />, disabled, onSelect: () => setSettingsId(id)},
     {label: "Rename group", icon: <Pencil />, disabled, onSelect: () => setEdit({kind: "group", id, value: name, title: "Rename experiment group"})},
@@ -148,14 +165,14 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
     </Button>
   </ActionDropdown>;
   const checkbox = (run: WorkspaceRun, id?: string) => <Checkbox id={id} aria-label={run.name}
-    checked={selected.includes(run.id)} disabled={saving} onCheckedChange={value => toggle(run.id, value === true)}
+    checked={selected.includes(run.id)} onCheckedChange={value => toggle(run.id, value === true)}
     style={{borderColor: runColor(run.color, theme), backgroundColor: selected.includes(run.id) ? runColor(run.color, theme) : undefined}} />;
 
   function groupCheckbox(group: WorkspaceGroup) {
     const members = runs.filter(run => run.groupId === group.id);
     const count = members.filter(run => selected.includes(run.id)).length;
     const color = group.style ? runColor(group.style.color, theme) : undefined;
-    return <Checkbox aria-label={`Show group ${group.name}`} disabled={disabled || !members.length}
+    return <Checkbox aria-label={`Show group ${group.name}`} disabled={!members.length}
       checked={count === 0 ? false : count === members.length ? true : "indeterminate"}
       style={{borderColor: color, backgroundColor: count > 0 ? color : undefined}}
       onCheckedChange={value => visibility(group.id, value === true)} />;
@@ -212,8 +229,8 @@ export function RunManager({workspace, runs, details, saving, canAdd, search, on
         </div>{addButton}
       </div>
       <ContextActions actions={[...addActions(),
-        {label: "Show all experiments", icon: <Eye />, disabled, onSelect: () => change(previous => ({...previous, selected: previous.runs.map(run => run.id)}))},
-        {label: "Hide all experiments", icon: <EyeOff />, disabled, onSelect: () => change(previous => ({...previous, selected: []}))},
+        {label: "Show all experiments", icon: <Eye />, disabled: !workspace, onSelect: () => select(previous => ({...previous, selected: previous.runs.map(run => run.id)}))},
+        {label: "Hide all experiments", icon: <EyeOff />, disabled: !workspace, onSelect: () => select(previous => ({...previous, selected: []}))},
       ]}>
         <div id="runs" className="run-list min-h-0 flex-1 content-start gap-1.5 overflow-y-auto">
           {groups.map(group => {

@@ -104,7 +104,7 @@ export function useWorkspace(initialLayout?: WorkspaceLayout) {
     const id = selected.current;
     try {
       const next = await loadWorkspace(signal, id);
-      if (!signal.aborted && selected.current === id) {accept(next); setLoadError("");}
+      if (!signal.aborted && !writing.current && selected.current === id) {accept(next); setLoadError("");}
     } catch (error) {
       if (!signal.aborted) setLoadError(String(error));
     } finally {reading.current = false;}
