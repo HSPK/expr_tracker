@@ -222,8 +222,8 @@ Search, the workspace dropdown, and the borderless **+** button (**Add figure**)
 share one rounded sticky toolbar panel (horizontally
 scrollable on narrow screens). Search filters charts immediately, matching full metric
 names case-insensitively (multiple words must all match). Press `/` to focus
-search and Escape to clear it. The header theme button switches between light
-and dark themes, including chart axes and series colors, and saves the preference.
+search and Escape to clear it. The theme menu saves your choice of Auto, Light,
+or Dark. Auto follows system changes, including chart axes and series colors.
 
 Each uPlot chart overlays the selected runs with consistent colors, with its
 legend centered above the plot. Values and the hovered step/time appear only in

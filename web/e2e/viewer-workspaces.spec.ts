@@ -166,17 +166,17 @@ test("keeps mobile search and long workspace names visible without scrolling the
     const workspace = toolbar.getByRole("button", {name: "Workspace", exact: true});
     const add = toolbar.getByRole("button", {name: "Add figure", exact: true});
     for (const control of [search, workspace, add]) await expect(control).toBeInViewport();
+    await expect.poll(async () => (await search.boundingBox())!.width).toBeGreaterThanOrEqual(90);
     const searchBox = (await search.boundingBox())!;
     const workspaceBox = (await workspace.boundingBox())!;
     const addBox = (await add.boundingBox())!;
-    expect(searchBox.width).toBeGreaterThanOrEqual(90);
     expect(searchBox.x + searchBox.width).toBeLessThanOrEqual(workspaceBox.x);
     expect(workspaceBox.x + workspaceBox.width).toBeLessThanOrEqual(addBox.x);
     expect(await toolbar.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const panel = page.getByRole("complementary", {name: "Runs panel", exact: true});
     const header = (await panel.locator("header").boundingBox())!;
-    for (const name of ["Live", "Refresh", "Sign out", /Switch to .* theme/]) {
+    for (const name of ["Live", "Refresh", "Sign out", /^Theme:/]) {
       const box = (await panel.getByRole("button", {name, exact: true}).boundingBox())!;
       expect(box.x + box.width).toBeLessThanOrEqual(width - 16);
       expect(box.y + box.height / 2).toBeCloseTo(header.y + header.height / 2, 0);

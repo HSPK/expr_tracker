@@ -203,10 +203,16 @@ test("login, sign out, and persisted themes work without Basic-auth prompts", as
   await page.goto(address);
   await expect(page.getByLabel("Access key", {exact: true})).toBeVisible();
   expect((await context.request.get(`${address}/api/root`)).status()).toBe(401);
-  const wasDark = await page.locator("html").evaluate(element => element.classList.contains("dark"));
-  await page.getByRole("button", {name: `Switch to ${wasDark ? "light" : "dark"} theme`}).click();
+  const html = page.locator("html");
+  async function chooseTheme(name: string) {
+    await page.getByRole("button", {name: /^Theme:/}).click();
+    await page.getByRole("menuitem", {name, exact: true}).click();
+  }
+  await page.emulateMedia({colorScheme: "light"});
+  await expect(page.getByRole("button", {name: "Theme: auto"})).toBeVisible();
+  await chooseTheme("Dark");
   await page.reload();
-  expect(await page.locator("html").evaluate(element => element.classList.contains("dark"))).toBe(!wasDark);
+  await expect(html).toHaveCSS("color-scheme", "dark");
   await page.getByLabel("Access key", {exact: true}).fill("incorrect-key");
   await page.getByRole("button", {name: "Sign in", exact: true}).click();
   await expect(page.getByRole("alert")).toContainText("Invalid access key");
@@ -223,12 +229,21 @@ test("login, sign out, and persisted themes work without Basic-auth prompts", as
   await expect(page.getByRole("complementary", {name: "Runs panel", exact: true})).toBeVisible();
   await addRun(page, join(directory, "demo", "training"));
   const canvas = await page.locator(".chart-card canvas").first().elementHandle();
-  await page.getByRole("button", {name: `Switch to ${wasDark ? "dark" : "light"} theme`}).click();
+  await chooseTheme("Light");
+  await page.emulateMedia({colorScheme: "dark"});
+  await expect(html).toHaveCSS("color-scheme", "light");
+  await chooseTheme("Auto");
+  await expect(html).toHaveCSS("color-scheme", "dark");
+  await page.emulateMedia({colorScheme: "light"});
+  await expect(html).toHaveCSS("color-scheme", "light");
   expect(await canvas!.evaluate(node => node.isConnected)).toBe(true);
   await page.getByRole("button", {name: "Sign out", exact: true}).click();
   await expect(page.getByLabel("Access key", {exact: true})).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("Access key", {exact: true})).toBeVisible();
+  await expect(page.getByRole("button", {name: "Theme: auto"})).toBeVisible();
+  await page.emulateMedia({colorScheme: "dark"});
+  await expect(html).toHaveCSS("color-scheme", "dark");
   expect((await context.request.get(`${address}/api/root`)).status()).toBe(401);
 });
 

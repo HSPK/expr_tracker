@@ -62,6 +62,7 @@ test("copies chart names without the async clipboard API and reports denied acce
 });
 
 test("tracks selection past every axis, coalesces moves and releases or cancels cleanly", async ({page}) => {
+  await page.emulateMedia({colorScheme: "dark"});
   await page.setViewportSize({width: 1500, height: 1000});
   const chart = await interactionChart(page, "selection-boundaries");
   const plot = chart.locator(".uplot");
@@ -78,6 +79,9 @@ test("tracks selection past every axis, coalesces moves and releases or cancels 
   await expect(chart.getByRole("tooltip")).toBeHidden();
   await page.mouse.move(box.x + box.width * 0.6, box.y + box.height + 30);
   await expect.poll(width).toBeGreaterThan(box.width * 0.3);
+  await expect(selection).toBeVisible();
+  await expect(selection).toHaveCSS("box-shadow", /inset/);
+  await expect(selection).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0.07)");
   await page.mouse.move(box.x + box.width * 0.85, box.y + box.height + 30);
   await expect.poll(width).toBeGreaterThan(box.width * 0.55);
   await expect.poll(height).toBeLessThanOrEqual(box.height * 0.75 + 1);
@@ -362,7 +366,7 @@ test("compact layout keeps run actions and filters usable on mobile", async ({pa
   const panel = page.getByRole("complementary", {name: "Runs panel", exact: true});
   await expect(panel.locator(".runs-panel-name")).not.toBeVisible();
   const header = (await panel.locator("header").boundingBox())!;
-  for (const name of ["Live", "Refresh", "Sign out", "Run and metric controls", /Switch to .* theme/]) {
+  for (const name of ["Live", "Refresh", "Sign out", "Run and metric controls", /^Theme:/]) {
     const control = panel.getByRole("button", {name, exact: true});
     await expect(control).toBeVisible();
     const box = (await control.boundingBox())!;

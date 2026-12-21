@@ -402,7 +402,7 @@ test("collapses Runs into a narrow rail and restores its resized width without r
     expect(box.x).toBeGreaterThanOrEqual(rail.x);
     expect(box.x + box.width).toBeLessThanOrEqual(rail.x + rail.width);
   }
-  await expect(panel.getByRole("button", {name: /Switch to .* theme/})).toBeVisible();
+  await expect(panel.getByRole("button", {name: /^Theme:/})).toBeVisible();
   await expect(panel.getByRole("button", {name: "Workspace settings", exact: true})).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(expand).toHaveAttribute("aria-expanded", "false");
